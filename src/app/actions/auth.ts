@@ -57,6 +57,18 @@ export async function loginAction(
     }
   }
 
+  if (resolved.isDeleted) {
+    await createAuditLog({
+      eventType: 'LOGIN_FAILURE',
+      targetUserId: resolved.id,
+      metadata: { employee_id: employeeId, reason: 'account_deleted' },
+    })
+    return {
+      success: false,
+      error: 'This employee account has been deleted. Contact the system administrator.',
+    }
+  }
+
   // 3. Supabase Auth authentication using resolved email
   const supabase = await createClient()
   const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
@@ -172,6 +184,10 @@ export async function verifyActivationTokenAction(
     return { success: false, error: 'Invalid Employee ID or token.' }
   }
 
+  if (resolved.isDeleted) {
+    return { success: false, error: 'Account has been deleted. Contact system administrator.' }
+  }
+
   if (resolved.accountState === 'disabled') {
     return { success: false, error: 'Account is disabled. Contact system administrator.' }
   }
@@ -211,6 +227,16 @@ export async function completeActivationAction(
   }
 
   const admin = getAdminClient()
+
+  const { data: targetProfile } = await admin
+    .from('profiles')
+    .select('id, account_state, deleted_at')
+    .eq('id', userId)
+    .maybeSingle()
+
+  if (!targetProfile || targetProfile.deleted_at || targetProfile.account_state === 'disabled') {
+    return { success: false, error: 'Account has been deleted or disabled. Contact system administrator.' }
+  }
 
   // 1. Set password via Supabase Auth Admin
   const { error: authError } = await admin.auth.admin.updateUserById(userId, {
@@ -280,6 +306,10 @@ export async function verifyRecoveryTokenAction(
     return { success: false, error: 'Invalid Employee ID or token.' }
   }
 
+  if (resolved.isDeleted) {
+    return { success: false, error: 'Account has been deleted. Contact system administrator.' }
+  }
+
   if (resolved.accountState === 'disabled') {
     return { success: false, error: 'Account is disabled. Contact system administrator.' }
   }
@@ -319,6 +349,16 @@ export async function completeRecoveryAction(
   }
 
   const admin = getAdminClient()
+
+  const { data: targetProfile } = await admin
+    .from('profiles')
+    .select('id, account_state, deleted_at')
+    .eq('id', userId)
+    .maybeSingle()
+
+  if (!targetProfile || targetProfile.deleted_at || targetProfile.account_state === 'disabled') {
+    return { success: false, error: 'Account has been deleted or disabled. Contact system administrator.' }
+  }
 
   // 1. Update Supabase Auth password
   const { error: authError } = await admin.auth.admin.updateUserById(userId, {

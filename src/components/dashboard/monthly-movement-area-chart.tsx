@@ -12,6 +12,7 @@ import {
   Legend,
 } from 'recharts'
 import type { MonthlyClosingStockPoint } from '@/lib/dashboard/dashboard-types'
+import { formatChartAxisTick, formatChartQuantity } from './chart-formatters'
 
 interface MonthlyMovementAreaChartProps {
   trendPoints: MonthlyClosingStockPoint[]
@@ -37,7 +38,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
               {entry.name}:
             </span>
             <span className="font-mono font-bold text-white">
-              {Number(entry.value).toLocaleString()} PCS
+              {formatChartQuantity(entry.value)} PCS
             </span>
           </div>
         ))}
@@ -111,7 +112,7 @@ export function MonthlyMovementAreaChart({
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart
           data={chartData}
-          margin={{ top: 10, right: 16, left: -12, bottom: 25 }}
+          margin={{ top: 10, right: 16, left: 4, bottom: 25 }}
         >
           <defs>
             <linearGradient id={recvGradId} x1="0" y1="0" x2="0" y2="1">
@@ -135,8 +136,9 @@ export function MonthlyMovementAreaChart({
             tickLine={false}
           />
           <YAxis
+            width={54}
             tick={{ fontSize: 10, fill: '#64748B' }}
-            tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+            tickFormatter={formatChartAxisTick}
             axisLine={false}
             tickLine={false}
           />

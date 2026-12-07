@@ -1,12 +1,33 @@
+const integerQuantityFormatter = new Intl.NumberFormat('en-US', {
+  useGrouping: false,
+  maximumFractionDigits: 0,
+})
+
 /**
- * Compact numeric label formatter for chart data labels.
- * Keeps labels readable on bars/lines while full exact values remain in tooltips.
+ * Formats a numeric stock or transaction quantity as a full, unrounded whole number
+ * without K/M/B compact abbreviations or grouping separators.
  */
-export function formatCompactChartNumber(value: unknown): string {
+export function formatChartQuantity(value: unknown): string {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return '0'
+  return integerQuantityFormatter.format(Math.round(num))
+}
+
+/**
+ * Formats positive data labels displayed on bars, lines, areas, and combination charts.
+ * Returns empty string for non-positive values to avoid zero-clutter on empty bars.
+ */
+export function formatChartDataLabel(value: unknown): string {
   const num = Number(value)
   if (!Number.isFinite(num) || num <= 0) return ''
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`
-  if (num >= 10_000) return `${(num / 1_000).toFixed(1)}K`
-  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`
-  return num.toLocaleString()
+  return integerQuantityFormatter.format(Math.round(num))
+}
+
+/**
+ * Formats chart axis tick values as full whole numbers without K/M/B abbreviations.
+ */
+export function formatChartAxisTick(value: unknown): string {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return ''
+  return integerQuantityFormatter.format(Math.round(num))
 }

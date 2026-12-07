@@ -6,6 +6,9 @@ export const PERMISSIONS = {
   DASHBOARD: {
     VIEW: 'dashboard.view',
   },
+  ORGANOGRAM: {
+    VIEW: 'organogram.view',
+  },
 
   DAILY_REPORT: {
     VIEW: 'daily_report.view',
@@ -149,6 +152,7 @@ export const PERMISSIONS = {
       VIEW: 'admin.users.view',
       CREATE: 'admin.users.create',
       EDIT: 'admin.users.edit',
+      DELETE: 'admin.users.delete',
       DISABLE: 'admin.users.disable',
       RESET_CREDENTIALS: 'admin.users.reset_credentials',
       VIEW_TOKEN: 'admin.users.view_token',

@@ -1,6 +1,8 @@
 import { requireActiveAccount } from '@/lib/auth'
 import { requirePermission, hasPermission } from '@/lib/permissions'
+import { PERMISSIONS } from '@/lib/permissions/keys'
 import { getAdminClient } from '@/lib/supabase/admin'
+import { sortEmployeesByEmployeeId } from '@/lib/employees/sort'
 import { EmployeeTable } from '@/components/admin/employee-table'
 import type { EmployeeRow, Floor, Designation, Role } from '@/types'
 
@@ -17,8 +19,8 @@ export default async function EmployeesPage() {
     admin.from('roles').select('*').order('name', { ascending: true }),
   ])
 
-  // 2. Fetch all profiles with relations
-  const { data: profilesData } = await admin
+  // 2. Fetch active (non-deleted) profiles with relations
+  const profilesRes = await admin
     .from('profiles')
     .select(`
       *,
@@ -26,7 +28,22 @@ export default async function EmployeesPage() {
       roles:role_id(name, is_system),
       floors:floor_id(id, name, code)
     `)
-    .order('created_at', { ascending: false })
+    .is('deleted_at', null)
+    .order('employee_id', { ascending: true })
+
+  let profilesData = profilesRes.data
+  if (profilesRes.error && (profilesRes.error.code === '42703' || profilesRes.error.message?.includes('deleted_at'))) {
+    const fallback = await admin
+      .from('profiles')
+      .select(`
+        *,
+        designations:designation_id(name),
+        roles:role_id(name, is_system),
+        floors:floor_id(id, name, code)
+      `)
+      .order('employee_id', { ascending: true })
+    profilesData = fallback.data
+  }
 
   // 3. Fetch all active tokens to know which users have an active token (§19, §28)
   const { data: activeTokens } = await admin
@@ -39,7 +56,7 @@ export default async function EmployeesPage() {
 
   // 4. Map to EmployeeRow format with multi-floor resolution
   const allFloorsList = (floors as Floor[]) || []
-  const employees: EmployeeRow[] = (profilesData || []).map((p: any) => {
+  const mappedEmployees: EmployeeRow[] = (profilesData || []).map((p: any) => {
     // Resolve assigned floor IDs (support array floor_ids or single floor_id)
     const assignedIds: string[] = Array.isArray(p.floor_ids) && p.floor_ids.length > 0
       ? p.floor_ids
@@ -81,14 +98,19 @@ export default async function EmployeesPage() {
     }
   })
 
+  // Sort ascending by Employee ID using natural sorting before client render/pagination
+  const employees = sortEmployeesByEmployeeId(mappedEmployees)
+
   // 5. Evaluate actor permissions
-  const [canCreate, canEdit, canDisable, canResetCredentials, canViewToken] = await Promise.all([
+  const [canCreate, canEdit, canDeletePerm, canDisable, canResetCredentials, canViewToken] = await Promise.all([
     hasPermission(user.profile.id, 'admin.users.create'),
     hasPermission(user.profile.id, 'admin.users.edit'),
+    hasPermission(user.profile.id, PERMISSIONS.ADMIN.USERS.DELETE),
     hasPermission(user.profile.id, 'admin.users.disable'),
     hasPermission(user.profile.id, 'admin.users.reset_credentials'),
     hasPermission(user.profile.id, 'admin.users.view_token'),
   ])
+  const canDelete = user.isSiteAdmin || canDeletePerm
 
   return (
     <EmployeeTable
@@ -96,8 +118,10 @@ export default async function EmployeesPage() {
       floors={(floors as Floor[]) || []}
       designations={(designations as Designation[]) || []}
       roles={(roles as Role[]) || []}
+      currentUserId={user.profile.id}
       canCreate={canCreate}
       canEdit={canEdit}
+      canDelete={canDelete}
       canDisable={canDisable}
       canResetCredentials={canResetCredentials}
       canViewToken={canViewToken}

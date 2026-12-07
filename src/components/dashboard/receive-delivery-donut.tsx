@@ -8,6 +8,7 @@ import {
   Cell,
   Tooltip,
 } from 'recharts'
+import { formatChartQuantity } from './chart-formatters'
 
 interface ReceiveDeliveryPieChartProps {
   totalReceived: number
@@ -31,7 +32,7 @@ const CustomTooltip = ({ active, payload }: any) => {
           <span>{data.name} (Activity Mix)</span>
         </div>
         <div className="font-mono text-white text-xs">
-          {Number(data.value).toLocaleString()} PCS ({data.payload.percentage}%)
+          {formatChartQuantity(data.value)} PCS ({data.payload.percentage}%)
         </div>
       </div>
     )
@@ -140,7 +141,7 @@ export function ReceiveDeliveryPieChart({
               Activity Mix
             </span>
             <span className="text-base font-black text-ink font-mono">
-              {sum.toLocaleString()}
+              {formatChartQuantity(sum)}
             </span>
             <span className="text-[9px] font-semibold text-ink-muted">PCS</span>
           </div>
@@ -158,7 +159,7 @@ export function ReceiveDeliveryPieChart({
             <span>RECEIVED ({recvPct}%)</span>
           </div>
           <div className="text-xs font-black text-ink mt-0.5 font-mono">
-            {totalReceived.toLocaleString()}{' '}
+            {formatChartQuantity(totalReceived)}{' '}
             <span className="text-[9px] font-normal text-ink-muted">PCS</span>
           </div>
         </div>
@@ -172,7 +173,7 @@ export function ReceiveDeliveryPieChart({
             <span>DELIVERED ({delPct}%)</span>
           </div>
           <div className="text-xs font-black text-ink mt-0.5 font-mono">
-            {totalDelivery.toLocaleString()}{' '}
+            {formatChartQuantity(totalDelivery)}{' '}
             <span className="text-[9px] font-normal text-ink-muted">PCS</span>
           </div>
         </div>

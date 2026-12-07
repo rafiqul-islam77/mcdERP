@@ -14,7 +14,14 @@ import {
   LabelList,
 } from 'recharts'
 import type { MonthlyClosingStockPoint } from '@/lib/dashboard/dashboard-types'
-import { formatCompactChartNumber } from './chart-formatters'
+import {
+  formatChartAxisTick,
+  formatChartQuantity,
+} from './chart-formatters'
+import {
+  CollidingDataLabel,
+  useChartLabelCollision,
+} from './chart-label-collision'
 
 interface MonthlyMovementComboChartProps {
   trendPoints: MonthlyClosingStockPoint[]
@@ -40,7 +47,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
               {entry.name}:
             </span>
             <span className="font-mono font-bold text-white">
-              {Number(entry.value).toLocaleString()} PCS
+              {formatChartQuantity(entry.value)} PCS
             </span>
           </div>
         ))}
@@ -62,6 +69,7 @@ export function MonthlyMovementComboChart({
   normalSubCategory = 'ALL_NORMAL',
   height = 280,
 }: MonthlyMovementComboChartProps) {
+  const containerRef = React.useRef<HTMLDivElement>(null)
   const receivedColor = mode === 'NORMAL' ? '#10B981' : '#0D9488'
   const deliveryColor = mode === 'NORMAL' ? '#F97316' : '#F59E0B'
   const stockLineColor = mode === 'NORMAL' ? '#2563EB' : '#EA580C'
@@ -101,6 +109,8 @@ export function MonthlyMovementComboChart({
     })
   }, [trendPoints, mode, normalSubCategory])
 
+  useChartLabelCollision(containerRef, [chartData])
+
   const hasData = chartData.some(
     (d) => d.Received > 0 || d.Delivered > 0 || d.ClosingStock > 0
   )
@@ -117,12 +127,12 @@ export function MonthlyMovementComboChart({
   }
 
   return (
-    <div style={{ width: '100%', height }}>
+    <div ref={containerRef} style={{ width: '100%', height }}>
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart
           data={chartData}
           barGap={3}
-          margin={{ top: 20, right: 6, left: -12, bottom: 26 }}
+          margin={{ top: 34, right: 14, left: 4, bottom: 26 }}
         >
           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
           <XAxis
@@ -137,16 +147,18 @@ export function MonthlyMovementComboChart({
           />
           <YAxis
             yAxisId="flow"
+            width={54}
             tick={{ fontSize: 10, fill: '#64748B' }}
-            tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+            tickFormatter={formatChartAxisTick}
             axisLine={false}
             tickLine={false}
           />
           <YAxis
             yAxisId="stock"
             orientation="right"
+            width={58}
             tick={{ fontSize: 10, fill: stockLineColor, fontWeight: 600 }}
-            tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+            tickFormatter={formatChartAxisTick}
             axisLine={false}
             tickLine={false}
           />
@@ -184,10 +196,15 @@ export function MonthlyMovementComboChart({
           >
             <LabelList
               dataKey="ClosingStock"
-              position="top"
-              offset={8}
-              formatter={formatCompactChartNumber}
-              style={{ fontSize: '9px', fontWeight: 700, fill: stockLineColor }}
+              content={
+                <CollidingDataLabel
+                  orientation="vertical"
+                  fill={stockLineColor}
+                  fontSize={9}
+                  offset={8}
+                  leaderColor={stockLineColor}
+                />
+              }
             />
           </Line>
         </ComposedChart>

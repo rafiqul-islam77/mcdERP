@@ -13,7 +13,14 @@ import {
   LabelList,
 } from 'recharts'
 import type { FloorReceiveDeliveryItem } from '@/lib/dashboard/dashboard-types'
-import { formatCompactChartNumber } from './chart-formatters'
+import {
+  formatChartAxisTick,
+  formatChartQuantity,
+} from './chart-formatters'
+import {
+  CollidingDataLabel,
+  useChartLabelCollision,
+} from './chart-label-collision'
 
 interface FloorReceiveDeliveryChartProps {
   items: FloorReceiveDeliveryItem[]
@@ -46,7 +53,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
               {entry.name}:
             </span>
             <span className="font-mono font-bold text-white">
-              {Number(entry.value).toLocaleString()} PCS
+              {formatChartQuantity(entry.value)} PCS
             </span>
           </div>
         ))}
@@ -72,6 +79,7 @@ export function FloorReceiveDeliveryChart({
   height = 290,
   emptyMessage = 'No activity recorded for this period',
 }: FloorReceiveDeliveryChartProps) {
+  const containerRef = React.useRef<HTMLDivElement>(null)
   const uid = React.useId().replace(/:/g, '')
   const recvGradId = `recvGrad-${uid}`
   const delGradId = `delGrad-${uid}`
@@ -85,6 +93,8 @@ export function FloorReceiveDeliveryChart({
       __colors: { Received: receivedColor, Delivered: deliveryColor },
     }))
   }, [items, receivedColor, deliveryColor])
+
+  useChartLabelCollision(containerRef, [chartData, orientation, showDataLabels])
 
   const hasData = chartData.some((d) => d.Received > 0 || d.Delivered > 0)
 
@@ -108,14 +118,14 @@ export function FloorReceiveDeliveryChart({
     const dynamicHeight = Math.max(height, displayData.length * 36 + 56)
 
     return (
-      <div style={{ width: '100%', height: dynamicHeight }}>
+      <div ref={containerRef} style={{ width: '100%', height: dynamicHeight }}>
         <ResponsiveContainer width="100%" height="100%">
           <BarChart
             data={displayData}
             layout="vertical"
             barGap={3}
             barCategoryGap="24%"
-            margin={{ top: 8, right: 44, left: 6, bottom: 8 }}
+            margin={{ top: 8, right: 76, left: 6, bottom: 8 }}
           >
             {useGradient && (
               <defs>
@@ -133,7 +143,7 @@ export function FloorReceiveDeliveryChart({
             <XAxis
               type="number"
               tick={{ fontSize: 10, fill: '#64748B' }}
-              tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+              tickFormatter={formatChartAxisTick}
               axisLine={{ stroke: '#CBD5E1' }}
               tickLine={false}
             />
@@ -162,9 +172,15 @@ export function FloorReceiveDeliveryChart({
               {showDataLabels && (
                 <LabelList
                   dataKey="Received"
-                  position="right"
-                  formatter={formatCompactChartNumber}
-                  style={{ fontSize: '9.5px', fontWeight: 700, fill: '#334155' }}
+                  content={
+                    <CollidingDataLabel
+                      orientation="horizontal"
+                      fill="#334155"
+                      fontSize={9}
+                      offset={6}
+                      leaderColor={receivedColor}
+                    />
+                  }
                 />
               )}
             </Bar>
@@ -177,9 +193,15 @@ export function FloorReceiveDeliveryChart({
               {showDataLabels && (
                 <LabelList
                   dataKey="Delivered"
-                  position="right"
-                  formatter={formatCompactChartNumber}
-                  style={{ fontSize: '9.5px', fontWeight: 700, fill: '#334155' }}
+                  content={
+                    <CollidingDataLabel
+                      orientation="horizontal"
+                      fill="#334155"
+                      fontSize={9}
+                      offset={6}
+                      leaderColor={deliveryColor}
+                    />
+                  }
                 />
               )}
             </Bar>
@@ -190,13 +212,13 @@ export function FloorReceiveDeliveryChart({
   }
 
   return (
-    <div style={{ width: '100%', height }}>
+    <div ref={containerRef} style={{ width: '100%', height }}>
       <ResponsiveContainer width="100%" height="100%">
         <BarChart
           data={chartData}
           barGap={4}
           barCategoryGap="20%"
-          margin={{ top: 22, right: 12, left: -12, bottom: 26 }}
+          margin={{ top: 34, right: 20, left: 4, bottom: 26 }}
         >
           {useGradient && (
             <defs>
@@ -222,8 +244,9 @@ export function FloorReceiveDeliveryChart({
             tickLine={false}
           />
           <YAxis
+            width={54}
             tick={{ fontSize: 10, fill: '#64748B' }}
-            tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+            tickFormatter={formatChartAxisTick}
             axisLine={false}
             tickLine={false}
           />
@@ -244,9 +267,15 @@ export function FloorReceiveDeliveryChart({
             {showDataLabels && (
               <LabelList
                 dataKey="Received"
-                position="top"
-                formatter={formatCompactChartNumber}
-                style={{ fontSize: '9.5px', fontWeight: 700, fill: '#1E293B' }}
+                content={
+                  <CollidingDataLabel
+                    orientation="vertical"
+                    fill="#1E293B"
+                    fontSize={9}
+                    offset={6}
+                    leaderColor={receivedColor}
+                  />
+                }
               />
             )}
           </Bar>
@@ -259,9 +288,15 @@ export function FloorReceiveDeliveryChart({
             {showDataLabels && (
               <LabelList
                 dataKey="Delivered"
-                position="top"
-                formatter={formatCompactChartNumber}
-                style={{ fontSize: '9.5px', fontWeight: 700, fill: '#1E293B' }}
+                content={
+                  <CollidingDataLabel
+                    orientation="vertical"
+                    fill="#1E293B"
+                    fontSize={9}
+                    offset={6}
+                    leaderColor={deliveryColor}
+                  />
+                }
               />
             )}
           </Bar>

@@ -5,6 +5,21 @@ import { requireActiveAccount } from '@/lib/auth'
 import { hasPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
 import { revalidatePath } from 'next/cache'
+import {
+  buildOrganogramTree,
+  DEFAULT_ORGANOGRAM_GENERAL_SETTINGS,
+  extractOrganogramGeneralSettings,
+  ORGANOGRAM_SETTING_KEYS,
+  parseOrganogramHierarchyConfig,
+  validateOrganogramHierarchyConfig,
+  type RawOrganogramEmployeeInput,
+} from '@/lib/organogram/hierarchy'
+import { loadOrganogramData } from '@/lib/organogram/server'
+import type {
+  OrganogramGeneralSettings,
+  OrganogramPagePayload,
+  OrganogramRoleNodeConfig,
+} from '@/lib/organogram/types'
 import type { ActionResult, SystemSetting } from '@/types'
 
 const DASHBOARD_SETTING_META: Record<
@@ -267,6 +282,102 @@ export async function getSystemSettingsAction(): Promise<ActionResult<SystemSett
         created_at: nowIso,
         updated_at: nowIso,
       },
+      {
+        id: ORGANOGRAM_SETTING_KEYS.TITLE,
+        setting_key: ORGANOGRAM_SETTING_KEYS.TITLE,
+        setting_value:
+          existingMap.get(ORGANOGRAM_SETTING_KEYS.TITLE) ||
+          DEFAULT_ORGANOGRAM_GENERAL_SETTINGS.title,
+        setting_type: 'string',
+        section: 'organogram',
+        label: 'Organogram Title',
+        description: 'Main heading displayed at the top of the Organogram page',
+        updated_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: ORGANOGRAM_SETTING_KEYS.SUBTITLE,
+        setting_key: ORGANOGRAM_SETTING_KEYS.SUBTITLE,
+        setting_value: existingMap.has(ORGANOGRAM_SETTING_KEYS.SUBTITLE)
+          ? (existingMap.get(ORGANOGRAM_SETTING_KEYS.SUBTITLE) ?? '')
+          : DEFAULT_ORGANOGRAM_GENERAL_SETTINGS.subtitle,
+        setting_type: 'string',
+        section: 'organogram',
+        label: 'Organogram Subtitle',
+        description: 'Subtitle displayed below the Organogram title',
+        updated_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: ORGANOGRAM_SETTING_KEYS.DEPARTMENT_NAME,
+        setting_key: ORGANOGRAM_SETTING_KEYS.DEPARTMENT_NAME,
+        setting_value: existingMap.has(ORGANOGRAM_SETTING_KEYS.DEPARTMENT_NAME)
+          ? (existingMap.get(ORGANOGRAM_SETTING_KEYS.DEPARTMENT_NAME) ?? '')
+          : DEFAULT_ORGANOGRAM_GENERAL_SETTINGS.departmentName,
+        setting_type: 'string',
+        section: 'organogram',
+        label: 'Department Name',
+        description: 'Department name badge shown on the Organogram',
+        updated_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: ORGANOGRAM_SETTING_KEYS.SHOW_EMPLOYEE_ID,
+        setting_key: ORGANOGRAM_SETTING_KEYS.SHOW_EMPLOYEE_ID,
+        setting_value:
+          existingMap.get(ORGANOGRAM_SETTING_KEYS.SHOW_EMPLOYEE_ID) ||
+          String(DEFAULT_ORGANOGRAM_GENERAL_SETTINGS.showEmployeeId),
+        setting_type: 'boolean',
+        section: 'organogram',
+        label: 'Show Employee ID',
+        description: 'Display Employee ID on Organogram employee cards',
+        updated_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: ORGANOGRAM_SETTING_KEYS.SHOW_DESIGNATION,
+        setting_key: ORGANOGRAM_SETTING_KEYS.SHOW_DESIGNATION,
+        setting_value:
+          existingMap.get(ORGANOGRAM_SETTING_KEYS.SHOW_DESIGNATION) ||
+          String(DEFAULT_ORGANOGRAM_GENERAL_SETTINGS.showDesignation),
+        setting_type: 'boolean',
+        section: 'organogram',
+        label: 'Show Designation',
+        description: 'Display designation title on Organogram employee cards',
+        updated_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: ORGANOGRAM_SETTING_KEYS.SHOW_DEPARTMENT,
+        setting_key: ORGANOGRAM_SETTING_KEYS.SHOW_DEPARTMENT,
+        setting_value:
+          existingMap.get(ORGANOGRAM_SETTING_KEYS.SHOW_DEPARTMENT) ||
+          String(DEFAULT_ORGANOGRAM_GENERAL_SETTINGS.showDepartment),
+        setting_type: 'boolean',
+        section: 'organogram',
+        label: 'Show Department',
+        description: 'Display configured Department Name badge on the Organogram',
+        updated_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: ORGANOGRAM_SETTING_KEYS.HIERARCHY_CONFIG,
+        setting_key: ORGANOGRAM_SETTING_KEYS.HIERARCHY_CONFIG,
+        setting_value: existingMap.get(ORGANOGRAM_SETTING_KEYS.HIERARCHY_CONFIG) || '[]',
+        setting_type: 'json',
+        section: 'organogram',
+        label: 'Organogram Role Hierarchy',
+        description: 'Configured role hierarchy structure for the Organogram',
+        updated_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
     ]
 
     return { success: true, data: categorySettings }
@@ -412,5 +523,307 @@ export async function updateSystemSettingsAction(
   } catch (err: any) {
     console.error('[updateSystemSettingsAction] error:', err)
     return { success: false, error: err.message || 'Failed to update system settings.' }
+  }
+}
+
+const ORGANOGRAM_SETTING_META: Record<
+  string,
+  { label: string; description: string; section: string; setting_type: string }
+> = {
+  [ORGANOGRAM_SETTING_KEYS.TITLE]: {
+    label: 'Organogram Title',
+    description: 'Main heading displayed at the top of the Organogram page',
+    section: 'organogram',
+    setting_type: 'string',
+  },
+  [ORGANOGRAM_SETTING_KEYS.SUBTITLE]: {
+    label: 'Organogram Subtitle',
+    description: 'Subtitle or descriptive tagline displayed below the Organogram title',
+    section: 'organogram',
+    setting_type: 'string',
+  },
+  [ORGANOGRAM_SETTING_KEYS.DEPARTMENT_NAME]: {
+    label: 'Department Name',
+    description: 'Department name displayed on the Organogram when enabled',
+    section: 'organogram',
+    setting_type: 'string',
+  },
+  [ORGANOGRAM_SETTING_KEYS.SHOW_EMPLOYEE_ID]: {
+    label: 'Show Employee ID',
+    description: 'Display Employee ID badge on Organogram employee cards',
+    section: 'organogram',
+    setting_type: 'boolean',
+  },
+  [ORGANOGRAM_SETTING_KEYS.SHOW_DESIGNATION]: {
+    label: 'Show Designation',
+    description: 'Display designation title on Organogram employee cards',
+    section: 'organogram',
+    setting_type: 'boolean',
+  },
+  [ORGANOGRAM_SETTING_KEYS.SHOW_DEPARTMENT]: {
+    label: 'Show Department',
+    description: 'Display Department Name badge on the Organogram',
+    section: 'organogram',
+    setting_type: 'boolean',
+  },
+  [ORGANOGRAM_SETTING_KEYS.HIERARCHY_CONFIG]: {
+    label: 'Organogram Role Hierarchy',
+    description: 'JSON configuration defining role hierarchy, labels, order, and visibility',
+    section: 'organogram',
+    setting_type: 'json',
+  },
+}
+
+/**
+ * Generates an unsaved Organogram preview using live employees/roles and proposed settings.
+ * Restricted strictly to System Settings viewers/editors (admin.settings.view / Site Admin).
+ */
+export async function getOrganogramPreviewDataAction(input: {
+  general: OrganogramGeneralSettings
+  hierarchy: OrganogramRoleNodeConfig[]
+}): Promise<ActionResult<OrganogramPagePayload>> {
+  const actor = await requireActiveAccount()
+  const canView =
+    actor.isSiteAdmin ||
+    (await hasPermission(actor.profile.id, 'admin.settings.view')) ||
+    (await hasPermission(actor.profile.id, 'admin.settings.edit'))
+
+  if (!canView) {
+    return { success: false, error: 'Unauthorized: System Settings access required to preview.' }
+  }
+
+  try {
+    const validation = validateOrganogramHierarchyConfig(input.hierarchy)
+    if (!validation.valid) {
+      return { success: false, error: validation.errors[0] || 'Invalid Organogram hierarchy.' }
+    }
+
+    const admin = getAdminClient()
+    const [{ roles }, profilesRes] = await Promise.all([
+      loadOrganogramData({ includeRoles: true }),
+      admin
+        .from('profiles')
+        .select(`
+          id,
+          employee_id,
+          name,
+          role_id,
+          avatar_path,
+          account_state,
+          deleted_at,
+          designations:designation_id(name)
+        `)
+        .is('deleted_at', null)
+        .neq('account_state', 'disabled'),
+    ])
+
+    let profileRows: RawOrganogramEmployeeInput[] = (profilesRes.data ?? []) as RawOrganogramEmployeeInput[]
+    if (profilesRes.error) {
+      if (profilesRes.error.code === '42703') {
+        const fallback = await admin
+          .from('profiles')
+          .select('id, employee_id, name, role_id, account_state, designations:designation_id(name)')
+          .neq('account_state', 'disabled')
+        if (fallback.error) throw fallback.error
+        profileRows = (fallback.data ?? []) as RawOrganogramEmployeeInput[]
+      } else {
+        throw profilesRes.error
+      }
+    }
+
+    const sanitizedGeneral: OrganogramGeneralSettings = {
+      title: (input.general.title || '').trim() || DEFAULT_ORGANOGRAM_GENERAL_SETTINGS.title,
+      subtitle: (input.general.subtitle || '').trim(),
+      departmentName: (input.general.departmentName || '').trim(),
+      showEmployeeId: Boolean(input.general.showEmployeeId),
+      showDesignation: Boolean(input.general.showDesignation),
+      showDepartment: Boolean(input.general.showDepartment),
+    }
+
+    const tree = buildOrganogramTree({
+      roles,
+      employees: profileRows as any,
+      hierarchy: validation.normalized,
+    })
+
+    return {
+      success: true,
+      data: {
+        general: sanitizedGeneral,
+        hierarchy: validation.normalized,
+        tree,
+        generatedAt: new Date().toISOString(),
+      },
+    }
+  } catch (err: any) {
+    console.error('[getOrganogramPreviewDataAction] error:', err)
+    return { success: false, error: err?.message || 'Failed to generate Organogram preview.' }
+  }
+}
+
+/**
+ * Validates and persists Organogram General Settings & Role Hierarchy Configuration.
+ * Strictly gated by admin.settings.edit (or Site Admin).
+ */
+export async function saveOrganogramSettingsAction(input: {
+  general: OrganogramGeneralSettings
+  hierarchy: OrganogramRoleNodeConfig[]
+}): Promise<
+  ActionResult<{
+    general: OrganogramGeneralSettings
+    hierarchy: OrganogramRoleNodeConfig[]
+  }>
+> {
+  const actor = await requireActiveAccount()
+  const canEdit = actor.isSiteAdmin || (await hasPermission(actor.profile.id, 'admin.settings.edit'))
+
+  if (!canEdit) {
+    return {
+      success: false,
+      error: 'Unauthorized: You do not have permission to modify Organogram settings.',
+    }
+  }
+
+  const title = (input.general?.title ?? '').trim()
+  const subtitle = (input.general?.subtitle ?? '').trim()
+  const departmentName = (input.general?.departmentName ?? '').trim()
+
+  if (!title) {
+    return { success: false, error: 'Organogram Title cannot be empty.' }
+  }
+  if (title.length > 100) {
+    return { success: false, error: 'Organogram Title cannot exceed 100 characters.' }
+  }
+  if (subtitle.length > 160) {
+    return { success: false, error: 'Organogram Subtitle cannot exceed 160 characters.' }
+  }
+  if (departmentName.length > 100) {
+    return { success: false, error: 'Department Name cannot exceed 100 characters.' }
+  }
+
+  const sanitizedGeneral: OrganogramGeneralSettings = {
+    title,
+    subtitle,
+    departmentName,
+    showEmployeeId: Boolean(input.general?.showEmployeeId),
+    showDesignation: Boolean(input.general?.showDesignation),
+    showDepartment: Boolean(input.general?.showDepartment),
+  }
+
+  const admin = getAdminClient()
+
+  try {
+    const { data: activeRoles, error: rolesErr } = await admin
+      .from('roles')
+      .select('id, active')
+      .eq('active', true)
+
+    if (rolesErr) throw rolesErr
+
+    const validRoleIds = new Set((activeRoles ?? []).map((r: { id: string }) => r.id))
+    const validation = validateOrganogramHierarchyConfig(input.hierarchy || [], validRoleIds)
+
+    if (!validation.valid) {
+      return {
+        success: false,
+        error: validation.errors[0] || 'Invalid Organogram hierarchy configuration.',
+      }
+    }
+
+    const serializedHierarchy = JSON.stringify(validation.normalized)
+
+    const entries: Array<{ key: string; value: string }> = [
+      { key: ORGANOGRAM_SETTING_KEYS.TITLE, value: sanitizedGeneral.title },
+      { key: ORGANOGRAM_SETTING_KEYS.SUBTITLE, value: sanitizedGeneral.subtitle },
+      { key: ORGANOGRAM_SETTING_KEYS.DEPARTMENT_NAME, value: sanitizedGeneral.departmentName },
+      {
+        key: ORGANOGRAM_SETTING_KEYS.SHOW_EMPLOYEE_ID,
+        value: String(sanitizedGeneral.showEmployeeId),
+      },
+      {
+        key: ORGANOGRAM_SETTING_KEYS.SHOW_DESIGNATION,
+        value: String(sanitizedGeneral.showDesignation),
+      },
+      {
+        key: ORGANOGRAM_SETTING_KEYS.SHOW_DEPARTMENT,
+        value: String(sanitizedGeneral.showDepartment),
+      },
+      { key: ORGANOGRAM_SETTING_KEYS.HIERARCHY_CONFIG, value: serializedHierarchy },
+    ]
+
+    const { data: existingRows } = await admin
+      .from('system_settings')
+      .select('setting_key, setting_value')
+      .in(
+        'setting_key',
+        entries.map((e) => e.key)
+      )
+
+    const existingMap = new Map<string, string>()
+    for (const row of existingRows ?? []) {
+      existingMap.set(row.setting_key, row.setting_value)
+    }
+
+    const oldGeneral = extractOrganogramGeneralSettings(existingMap)
+    const oldHierarchy = parseOrganogramHierarchyConfig(
+      existingMap.get(ORGANOGRAM_SETTING_KEYS.HIERARCHY_CONFIG)
+    )
+
+    const nowIso = new Date().toISOString()
+    for (const entry of entries) {
+      const meta = ORGANOGRAM_SETTING_META[entry.key]
+      const { error: upsertErr } = await admin.from('system_settings').upsert(
+        {
+          setting_key: entry.key,
+          setting_value: entry.value,
+          setting_type: meta.setting_type,
+          section: meta.section,
+          label: meta.label,
+          description: meta.description,
+          updated_by: actor.profile.id,
+          updated_at: nowIso,
+        },
+        { onConflict: 'setting_key' }
+      )
+
+      if (upsertErr) throw upsertErr
+    }
+
+    await createAuditLog({
+      actorUserId: actor.profile.id,
+      eventType: 'SYSTEM_SETTING_UPDATED',
+      entityType: 'system_settings',
+      entityId: 'organogram',
+      oldData: {
+        general: oldGeneral,
+        hierarchyCount: oldHierarchy.length,
+      },
+      newData: {
+        general: sanitizedGeneral,
+        hierarchyCount: validation.normalized.length,
+      },
+      metadata: {
+        section: 'organogram',
+        changed_by: actor.profile.name,
+      },
+    })
+
+    revalidatePath('/administration/system-settings')
+    revalidatePath('/organogram')
+
+    return {
+      success: true,
+      message: 'Organogram settings saved successfully.',
+      data: {
+        general: sanitizedGeneral,
+        hierarchy: validation.normalized,
+      },
+    }
+  } catch (err: any) {
+    console.error('[saveOrganogramSettingsAction] error:', err)
+    return {
+      success: false,
+      error: err?.message || 'Failed to save Organogram settings.',
+    }
   }
 }

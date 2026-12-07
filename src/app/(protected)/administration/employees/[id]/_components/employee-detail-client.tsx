@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/status-badge'
 import { TokenReveal } from '@/components/admin/token-reveal'
 import { ResetCredentialsModal } from '@/components/admin/reset-credentials-modal'
+import { ProfilePictureManager } from '@/components/profile/profile-picture-manager'
 import { updateEmployeeAction, toggleEmployeeDisabledAction } from '@/app/actions/employees'
 import { usePresence } from '@/components/presence/presence-provider'
 import { useToast } from '@/components/ui/toast'
@@ -37,6 +38,7 @@ export function EmployeeDetailClient({
   roles,
   initialEditMode,
   canEdit,
+  canManageAvatar,
   canDisable,
   canResetCredentials,
   canViewToken,
@@ -47,6 +49,7 @@ export function EmployeeDetailClient({
   roles: Role[]
   initialEditMode: boolean
   canEdit: boolean
+  canManageAvatar: boolean
   canDisable: boolean
   canResetCredentials: boolean
   canViewToken: boolean
@@ -395,6 +398,28 @@ export function EmployeeDetailClient({
         </div>
       ) : (
         <div className="bg-white border border-surface-border rounded-erp-xl shadow-erp p-6 sm:p-8 space-y-6">
+          <div className="pb-6 border-b border-surface-border">
+            <ProfilePictureManager
+              userId={employee.id}
+              employeeName={employee.name}
+              initialAvatarPath={employee.avatar_path ?? null}
+              canManage={canManageAvatar}
+              details={
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-bold text-ink truncate">{employee.name}</h2>
+                    <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-surface-muted text-ink border border-surface-border">
+                      {employee.employee_id}
+                    </span>
+                  </div>
+                  <p className="text-xs text-ink-muted mt-1">
+                    {employee.designations?.name || 'No Designation'} • {employee.roles?.name || 'No Role'}
+                  </p>
+                </div>
+              }
+            />
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs">
             <div className="space-y-4">
               <div>

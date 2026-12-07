@@ -19,6 +19,14 @@ const MODULE_GROUPS = [
     ],
   },
   {
+    id: 'organogram',
+    moduleKey: 'organogram',
+    label: 'ORGANOGRAM',
+    pages: [
+      { pageKey: 'organogram', label: 'Organogram', actions: ['view'] },
+    ],
+  },
+  {
     id: 'needle_management',
     moduleKey: 'needle_management',
     label: 'NEEDLE MANAGEMENT (MASTER DATA)',
@@ -80,7 +88,7 @@ const MODULE_GROUPS = [
     moduleKey: 'admin',
     label: 'ADMINISTRATION',
     pages: [
-      { pageKey: 'users', label: 'Employees & Users', actions: ['view', 'create', 'edit', 'disable', 'reset_credentials', 'view_token'] },
+      { pageKey: 'users', label: 'Employees & Users', actions: ['view', 'create', 'edit', 'delete', 'disable', 'reset_credentials', 'view_token'] },
       { pageKey: 'roles', label: 'Roles & Permissions', actions: ['view', 'create', 'edit', 'delete'] },
       { pageKey: 'designations', label: 'Designations Master', actions: ['view', 'create', 'edit'] },
       { pageKey: 'settings', label: 'System Settings', actions: ['view', 'edit'] },

@@ -9,6 +9,7 @@ import {
   Tooltip,
 } from 'recharts'
 import type { FloorStockItem } from '@/lib/dashboard/dashboard-types'
+import { formatChartQuantity } from './chart-formatters'
 
 interface StockRadialChartProps {
   items: FloorStockItem[]
@@ -39,7 +40,7 @@ const CustomTooltip = ({ active, payload }: any) => {
           <span>{entry.fullName}</span>
         </div>
         <div className="font-mono text-xs text-white">
-          {Number(entry.stock).toLocaleString()} PCS ({entry.sharePct}% share)
+          {formatChartQuantity(entry.stock)} PCS ({entry.sharePct}% share)
         </div>
       </div>
     )
@@ -140,7 +141,7 @@ export function StockRadialChart({
               <span className="truncate">{row.fullName}</span>
             </span>
             <span className="font-mono font-bold text-ink shrink-0">
-              {row.stock.toLocaleString()} <span className="text-[10px] text-ink-muted">({row.sharePct}%)</span>
+              {formatChartQuantity(row.stock)} <span className="text-[10px] text-ink-muted">({row.sharePct}%)</span>
             </span>
           </div>
         ))}

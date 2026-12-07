@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronRight,
   Layers,
+  Network,
 } from 'lucide-react'
 import type { CurrentUser } from '@/types'
 import { logoutAction } from '@/app/actions/auth'
@@ -105,6 +106,15 @@ export function Sidebar({
         icon: LayoutDashboard,
         href: '/dashboard',
         permission: 'dashboard.view',
+      },
+    },
+    {
+      key: 'organogram',
+      item: {
+        label: 'Organogram',
+        icon: Network,
+        href: '/organogram',
+        permission: 'organogram.view',
       },
     },
     {

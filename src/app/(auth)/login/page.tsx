@@ -71,6 +71,8 @@ function LoginForm() {
             <div>
               {errorParam === 'disabled'
                 ? 'Your account is disabled. Contact the system administrator.'
+                : errorParam === 'deleted'
+                ? 'This employee account has been deleted. Contact the system administrator.'
                 : state?.error || 'Authentication error.'}
             </div>
           </div>

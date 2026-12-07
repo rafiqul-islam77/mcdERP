@@ -16,7 +16,14 @@ import {
 } from 'recharts'
 import { TrendingUp, TrendingDown, Minus } from 'lucide-react'
 import type { MonthlyClosingStockPoint } from '@/lib/dashboard/dashboard-types'
-import { formatCompactChartNumber } from './chart-formatters'
+import {
+  formatChartAxisTick,
+  formatChartQuantity,
+} from './chart-formatters'
+import {
+  CollidingDataLabel,
+  useChartLabelCollision,
+} from './chart-label-collision'
 
 interface MonthlyStockChartProps {
   trendPoints: MonthlyClosingStockPoint[]
@@ -44,7 +51,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
             Closing Stock:
           </span>
           <span className="font-mono font-bold text-white">
-            {Number(entry.value).toLocaleString()} PCS
+            {formatChartQuantity(entry.value)} PCS
           </span>
         </div>
       </div>
@@ -65,6 +72,7 @@ export function MonthlyStockChart({
   height = 270,
   categoryLabel = 'Needle',
 }: MonthlyStockChartProps) {
+  const containerRef = React.useRef<HTMLDivElement>(null)
   const uid = React.useId().replace(/:/g, '')
   const gradId = `monthlyStockArea-${uid}`
 
@@ -74,6 +82,8 @@ export function MonthlyStockChart({
       [categoryLabel]: pt[dataKey],
     }))
   }, [trendPoints, dataKey, categoryLabel])
+
+  useChartLabelCollision(containerRef, [chartData, chartType, categoryLabel])
 
   const hasData = chartData.some((d) => Number(d[categoryLabel]) > 0)
 
@@ -90,11 +100,11 @@ export function MonthlyStockChart({
 
   if (chartType === 'area') {
     return (
-      <div style={{ width: '100%', height }}>
+      <div ref={containerRef} style={{ width: '100%', height }}>
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart
             data={chartData}
-            margin={{ top: 22, right: 18, left: -10, bottom: 26 }}
+            margin={{ top: 34, right: 28, left: 4, bottom: 26 }}
           >
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
@@ -114,8 +124,9 @@ export function MonthlyStockChart({
               tickLine={false}
             />
             <YAxis
+              width={56}
               tick={{ fontSize: 10, fill: '#64748B' }}
-              tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+              tickFormatter={formatChartAxisTick}
               axisLine={false}
               tickLine={false}
             />
@@ -139,10 +150,15 @@ export function MonthlyStockChart({
             >
               <LabelList
                 dataKey={categoryLabel}
-                position="top"
-                offset={8}
-                formatter={formatCompactChartNumber}
-                style={{ fontSize: '9.5px', fontWeight: 700, fill: color }}
+                content={
+                  <CollidingDataLabel
+                    orientation="vertical"
+                    fill={color}
+                    fontSize={9}
+                    offset={8}
+                    leaderColor={color}
+                  />
+                }
               />
             </Area>
           </AreaChart>
@@ -152,11 +168,11 @@ export function MonthlyStockChart({
   }
 
   return (
-    <div style={{ width: '100%', height }}>
+    <div ref={containerRef} style={{ width: '100%', height }}>
       <ResponsiveContainer width="100%" height="100%">
         <LineChart
           data={chartData}
-          margin={{ top: 22, right: 18, left: -10, bottom: 26 }}
+          margin={{ top: 34, right: 28, left: 4, bottom: 26 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
           <XAxis
@@ -170,8 +186,9 @@ export function MonthlyStockChart({
             tickLine={false}
           />
           <YAxis
+            width={56}
             tick={{ fontSize: 10, fill: '#64748B' }}
-            tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+            tickFormatter={formatChartAxisTick}
             axisLine={false}
             tickLine={false}
           />
@@ -192,10 +209,15 @@ export function MonthlyStockChart({
           >
             <LabelList
               dataKey={categoryLabel}
-              position="top"
-              offset={9}
-              formatter={formatCompactChartNumber}
-              style={{ fontSize: '9.5px', fontWeight: 700, fill: color }}
+              content={
+                <CollidingDataLabel
+                  orientation="vertical"
+                  fill={color}
+                  fontSize={9}
+                  offset={9}
+                  leaderColor={color}
+                />
+              }
             />
           </Line>
         </LineChart>
@@ -242,7 +264,7 @@ export function TotalMonthlyStockSummaryCard({
 
         <div className="my-4">
           <div className={`text-3xl font-black tracking-tight font-mono ${color}`}>
-            {latestVal.toLocaleString()}
+            {formatChartQuantity(latestVal)}
           </div>
           <span className="text-xs font-bold text-ink-muted">CLOSING BALANCE PCS</span>
         </div>
@@ -251,7 +273,7 @@ export function TotalMonthlyStockSummaryCard({
       <div className={`p-3 rounded-erp border ${borderColor} ${bgColor} space-y-2`}>
         <div className="flex items-center justify-between text-xs">
           <span className="text-ink-muted font-medium">Prior Month Closing:</span>
-          <span className="font-bold text-ink font-mono">{priorVal.toLocaleString()} PCS</span>
+          <span className="font-bold text-ink font-mono">{formatChartQuantity(priorVal)} PCS</span>
         </div>
         <div className="flex items-center justify-between text-xs pt-1 border-t border-surface-border/50">
           <span className="text-ink-muted font-medium">Month-on-Month Change:</span>
@@ -272,7 +294,7 @@ export function TotalMonthlyStockSummaryCard({
               <Minus className="w-3.5 h-3.5" />
             )}
             <span>
-              {diff > 0 ? `+${diff.toLocaleString()}` : diff.toLocaleString()} PCS (
+              {diff > 0 ? `+${formatChartQuantity(diff)}` : formatChartQuantity(diff)} PCS (
               {diff > 0 ? `+${diffPct}` : diffPct}%)
             </span>
           </span>

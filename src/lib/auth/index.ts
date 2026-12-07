@@ -38,6 +38,8 @@ export const getCurrentProfile = cache(async (): Promise<ProfileWithRelations | 
   if (!profile) return null
 
   const p = profile as unknown as ProfileWithRelations
+  if (p.deleted_at) return null
+
   const floorIds: string[] = Array.isArray(p.floor_ids) && p.floor_ids.length > 0
     ? (p.floor_ids as string[])
     : (p.floor_id ? [p.floor_id] : [])
@@ -101,6 +103,10 @@ export async function requireAuth(): Promise<CurrentUser> {
 export const requireActiveAccount = cache(async (): Promise<CurrentUser> => {
   const current = await requireAuth()
 
+  if (current.profile.deleted_at) {
+    redirect('/login?error=deleted')
+  }
+
   if (current.profile.account_state === 'disabled') {
     redirect('/login?error=disabled')
   }
@@ -117,16 +123,40 @@ export const requireActiveAccount = cache(async (): Promise<CurrentUser> => {
 })
 
 /**
+ * Non-redirecting active user resolver for API route handlers.
+ * Returns null if unauthenticated, soft-deleted, or not in active state.
+ */
+export async function getActiveApiActor(): Promise<CurrentUser | null> {
+  const current = await getCurrentUserFull()
+  if (!current) return null
+  if (current.profile.deleted_at) return null
+  if (current.profile.account_state !== 'active') return null
+  return current
+}
+
+/**
  * Resolves an Employee ID to their associated Auth email server-side.
  * Used during login so users enter Employee ID instead of email.
  */
-export async function resolveEmployeeId(employeeId: string): Promise<{ id: string; email: string; accountState: string } | null> {
+export async function resolveEmployeeId(
+  employeeId: string
+): Promise<{ id: string; email: string; accountState: string; isDeleted?: boolean } | null> {
   const admin = getAdminClient()
-  const { data: profile, error } = await admin
+  let { data: profile, error } = await admin
     .from('profiles')
-    .select('id, email, account_state')
+    .select('id, email, account_state, deleted_at')
     .ilike('employee_id', employeeId.trim())
     .maybeSingle()
+
+  if (error && (error.code === '42703' || error.message?.includes('deleted_at'))) {
+    const fallback = await admin
+      .from('profiles')
+      .select('id, email, account_state')
+      .ilike('employee_id', employeeId.trim())
+      .maybeSingle()
+    profile = fallback.data as typeof profile
+    error = fallback.error
+  }
 
   if (error) {
     console.error('[auth] Employee lookup failed:', error.code, error.message)
@@ -139,6 +169,7 @@ export async function resolveEmployeeId(employeeId: string): Promise<{ id: strin
     id: profile.id,
     email: profile.email,
     accountState: profile.account_state,
+    isDeleted: Boolean((profile as { deleted_at?: string | null }).deleted_at),
   }
 }
 
@@ -148,10 +179,18 @@ export async function resolveEmployeeId(employeeId: string): Promise<{ id: strin
 export async function updateLastLogin(userId: string): Promise<void> {
   try {
     const admin = getAdminClient()
-    await admin
+    const { error } = await admin
       .from('profiles')
       .update({ last_login_at: new Date().toISOString() })
       .eq('id', userId)
+      .is('deleted_at', null)
+
+    if (error && (error.code === '42703' || error.message?.includes('deleted_at'))) {
+      await admin
+        .from('profiles')
+        .update({ last_login_at: new Date().toISOString() })
+        .eq('id', userId)
+    }
   } catch (err) {
     console.error('Failed to update last login:', err)
   }
@@ -163,10 +202,18 @@ export async function updateLastLogin(userId: string): Promise<void> {
 export async function updateLastSeen(userId: string): Promise<void> {
   try {
     const admin = getAdminClient()
-    await admin
+    const { error } = await admin
       .from('profiles')
       .update({ last_seen_at: new Date().toISOString() })
       .eq('id', userId)
+      .is('deleted_at', null)
+
+    if (error && (error.code === '42703' || error.message?.includes('deleted_at'))) {
+      await admin
+        .from('profiles')
+        .update({ last_seen_at: new Date().toISOString() })
+        .eq('id', userId)
+    }
   } catch (err) {
     console.error('Failed to update last seen:', err)
   }

@@ -12,7 +12,14 @@ import {
   LabelList,
 } from 'recharts'
 import type { FloorStockItem } from '@/lib/dashboard/dashboard-types'
-import { formatCompactChartNumber } from './chart-formatters'
+import {
+  formatChartAxisTick,
+  formatChartQuantity,
+} from './chart-formatters'
+import {
+  CollidingDataLabel,
+  useChartLabelCollision,
+} from './chart-label-collision'
 
 interface FloorStockChartProps {
   items: FloorStockItem[]
@@ -37,7 +44,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
         <div className="flex items-center justify-between gap-4">
           <span className="text-slate-300">Closing Stock:</span>
           <span className="font-mono font-bold text-white">
-            {Number(entry.value).toLocaleString()} PCS
+            {formatChartQuantity(entry.value)} PCS
           </span>
         </div>
       </div>
@@ -60,6 +67,7 @@ export function FloorStockChart({
   height = 280,
   categoryLabel = 'Needle',
 }: FloorStockChartProps) {
+  const containerRef = React.useRef<HTMLDivElement>(null)
   const uid = React.useId().replace(/:/g, '')
   const gradId = `floorStockGrad-${uid}`
 
@@ -70,6 +78,8 @@ export function FloorStockChart({
       Stock: it.stock,
     }))
   }, [items])
+
+  useChartLabelCollision(containerRef, [chartData, orientation, showDataLabels])
 
   const hasData = chartData.some((d) => d.Stock > 0)
 
@@ -91,12 +101,12 @@ export function FloorStockChart({
     const dynamicHeight = Math.max(height, sorted.length * 26 + 32)
 
     return (
-      <div style={{ width: '100%', height: dynamicHeight }}>
+      <div ref={containerRef} style={{ width: '100%', height: dynamicHeight }}>
         <ResponsiveContainer width="100%" height="100%">
           <BarChart
             data={sorted}
             layout="vertical"
-            margin={{ top: 6, right: 48, left: 6, bottom: 6 }}
+            margin={{ top: 6, right: 72, left: 6, bottom: 6 }}
           >
             {useGradient && (
               <defs>
@@ -110,7 +120,7 @@ export function FloorStockChart({
             <XAxis
               type="number"
               tick={{ fontSize: 10, fill: '#64748B' }}
-              tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+              tickFormatter={formatChartAxisTick}
               axisLine={{ stroke: '#CBD5E1' }}
               tickLine={false}
             />
@@ -132,9 +142,15 @@ export function FloorStockChart({
               {showDataLabels && (
                 <LabelList
                   dataKey="Stock"
-                  position="right"
-                  formatter={formatCompactChartNumber}
-                  style={{ fontSize: '10px', fontWeight: 700, fill: '#1E293B' }}
+                  content={
+                    <CollidingDataLabel
+                      orientation="horizontal"
+                      fill="#1E293B"
+                      fontSize={9.5}
+                      offset={6}
+                      leaderColor={color}
+                    />
+                  }
                 />
               )}
             </Bar>
@@ -145,11 +161,11 @@ export function FloorStockChart({
   }
 
   return (
-    <div style={{ width: '100%', height }}>
+    <div ref={containerRef} style={{ width: '100%', height }}>
       <ResponsiveContainer width="100%" height="100%">
         <BarChart
           data={chartData}
-          margin={{ top: 22, right: 12, left: -12, bottom: 26 }}
+          margin={{ top: 34, right: 20, left: 4, bottom: 26 }}
         >
           {useGradient && (
             <defs>
@@ -171,8 +187,9 @@ export function FloorStockChart({
             tickLine={false}
           />
           <YAxis
+            width={54}
             tick={{ fontSize: 10, fill: '#64748B' }}
-            tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+            tickFormatter={formatChartAxisTick}
             axisLine={false}
             tickLine={false}
           />
@@ -186,9 +203,15 @@ export function FloorStockChart({
             {showDataLabels && (
               <LabelList
                 dataKey="Stock"
-                position="top"
-                formatter={formatCompactChartNumber}
-                style={{ fontSize: '10px', fontWeight: 700, fill: '#1E293B' }}
+                content={
+                  <CollidingDataLabel
+                    orientation="vertical"
+                    fill="#1E293B"
+                    fontSize={9.5}
+                    offset={6}
+                    leaderColor={color}
+                  />
+                }
               />
             )}
           </Bar>
@@ -230,7 +253,7 @@ export function TotalFloorStockCard({
 
         <div className="my-4">
           <div className={`text-3xl font-black tracking-tight font-mono ${color}`}>
-            {totalStock.toLocaleString()}
+            {formatChartQuantity(totalStock)}
           </div>
           <span className="text-xs font-bold text-ink-muted">TOTAL PCS</span>
         </div>
@@ -243,7 +266,7 @@ export function TotalFloorStockCard({
         </div>
         <div className="flex items-center justify-between text-xs">
           <span className="text-ink-muted font-medium">Average / Floor:</span>
-          <span className="font-bold text-ink font-mono">{avgPerFloor.toLocaleString()} PCS</span>
+          <span className="font-bold text-ink font-mono">{formatChartQuantity(avgPerFloor)} PCS</span>
         </div>
       </div>
     </div>

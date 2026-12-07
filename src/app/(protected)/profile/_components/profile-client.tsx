@@ -4,6 +4,7 @@ import * as React from 'react'
 import { KeyRound, Save, Lock } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { ProfilePictureManager } from '@/components/profile/profile-picture-manager'
 import { updateProfileAction, changePasswordAction } from '@/app/actions/profile'
 import { useToast } from '@/components/ui/toast'
 import type { CurrentUser } from '@/types'
@@ -71,30 +72,35 @@ export function ProfileClient({ user }: { user: CurrentUser }) {
 
       {/* Main Profile Info Card */}
       <div className="bg-white border border-surface-border rounded-erp-xl shadow-erp p-6 sm:p-8 space-y-6">
-        <div className="flex items-center gap-4 pb-6 border-b border-surface-border">
-          <div className="w-16 h-16 rounded-full bg-brand/10 border-2 border-brand/20 flex items-center justify-center text-brand font-black text-2xl">
-            {user.profile.name.charAt(0).toUpperCase()}
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-ink">{user.profile.name}</h2>
-            <div className="flex flex-wrap items-center gap-2 mt-1 text-xs">
-              <span className="font-mono font-semibold px-2 py-0.5 rounded bg-surface-muted border border-surface-border">
-                {user.profile.employee_id}
-              </span>
-              {user.isSiteAdmin && user.profile.roles?.name && (
-                <>
+        <div className="pb-6 border-b border-surface-border">
+          <ProfilePictureManager
+            userId={user.profile.id}
+            employeeName={user.profile.name}
+            initialAvatarPath={user.profile.avatar_path ?? null}
+            canManage={true}
+            details={
+              <div className="min-w-0">
+                <h2 className="text-lg font-bold text-ink truncate">{user.profile.name}</h2>
+                <div className="flex flex-wrap items-center gap-2 mt-1 text-xs">
+                  <span className="font-mono font-semibold px-2 py-0.5 rounded bg-surface-muted border border-surface-border">
+                    {user.profile.employee_id}
+                  </span>
+                  {user.isSiteAdmin && user.profile.roles?.name && (
+                    <>
+                      <span className="text-ink-muted">•</span>
+                      <span className="text-ink font-medium">{user.profile.roles.name}</span>
+                    </>
+                  )}
                   <span className="text-ink-muted">•</span>
-                  <span className="text-ink font-medium">{user.profile.roles.name}</span>
-                </>
-              )}
-              <span className="text-ink-muted">•</span>
-              <span className="text-ink-muted">
-                {user.profile.assigned_floors && user.profile.assigned_floors.length > 0
-                  ? user.profile.assigned_floors.map((f) => f.code || f.name).join(', ')
-                  : (user.profile.floors?.code || user.profile.floors?.name || 'No Floor')}
-              </span>
-            </div>
-          </div>
+                  <span className="text-ink-muted">
+                    {user.profile.assigned_floors && user.profile.assigned_floors.length > 0
+                      ? user.profile.assigned_floors.map((f) => f.code || f.name).join(', ')
+                      : (user.profile.floors?.code || user.profile.floors?.name || 'No Floor')}
+                  </span>
+                </div>
+              </div>
+            }
+          />
         </div>
 
         {/* Editable Name Form */}

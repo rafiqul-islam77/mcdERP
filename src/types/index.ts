@@ -25,6 +25,9 @@ export interface Profile {
   role_id: string | null
   floor_id: string | null
   floor_ids?: string[] | null
+  avatar_path?: string | null
+  deleted_at?: string | null
+  deleted_by?: string | null
   account_state: AccountState
   must_set_password: boolean
   last_login_at: string | null
@@ -255,6 +258,7 @@ export type AuditEventType =
   | 'LOGOUT'
   | 'USER_CREATED'
   | 'USER_UPDATED'
+  | 'USER_DELETED'
   | 'USER_DISABLED'
   | 'USER_ENABLED'
   | 'ACTIVATION_TOKEN_CREATED'
@@ -275,6 +279,8 @@ export type AuditEventType =
   | 'FLOOR_LOCATION_CREATED'
   | 'FLOOR_LOCATION_UPDATED'
   | 'PROFILE_UPDATED'
+  | 'PROFILE_PICTURE_UPDATED'
+  | 'PROFILE_PICTURE_REMOVED'
   | 'NEEDLE_CREATED'
   | 'NEEDLE_UPDATED'
   | 'NEEDLE_DELETED'

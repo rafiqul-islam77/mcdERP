@@ -9,6 +9,7 @@ import {
   Tooltip,
 } from 'recharts'
 import type { DistributionSlice } from '@/lib/dashboard/dashboard-types'
+import { formatChartQuantity } from './chart-formatters'
 
 interface StockDistributionChartProps {
   items: DistributionSlice[]
@@ -30,7 +31,7 @@ const CustomTooltip = ({ active, payload }: any) => {
           <span>{data.name}</span>
         </div>
         <div className="font-mono text-white text-xs">
-          {Number(data.value).toLocaleString()} PCS ({data.payload.percentage}%)
+          {formatChartQuantity(data.value)} PCS ({data.payload.percentage}%)
         </div>
       </div>
     )
@@ -103,7 +104,7 @@ export function StockDistributionChart({
             {centerLabel}
           </span>
           <span className="text-xl font-black text-ink font-mono">
-            {grandTotal.toLocaleString()}
+            {formatChartQuantity(grandTotal)}
           </span>
           <span className="text-[10px] font-bold text-ink-muted">PCS</span>
         </div>
@@ -133,7 +134,7 @@ export function StockDistributionChart({
 
             <div className="text-right shrink-0">
               <span className="text-xs font-black text-ink font-mono block">
-                {item.quantity.toLocaleString()}
+                {formatChartQuantity(item.quantity)}
               </span>
               <span className="text-[10px] font-semibold text-ink-muted">PCS</span>
             </div>
