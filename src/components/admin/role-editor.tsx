@@ -19,6 +19,14 @@ const MODULE_GROUPS = [
     ],
   },
   {
+    id: 'digital_display',
+    moduleKey: 'digital_display',
+    label: 'DIGITAL DISPLAY BOARD',
+    pages: [
+      { pageKey: 'digital_display', label: 'Live Digital Display Board', actions: ['view'] },
+    ],
+  },
+  {
     id: 'organogram',
     moduleKey: 'organogram',
     label: 'ORGANOGRAM',

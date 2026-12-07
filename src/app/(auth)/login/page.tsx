@@ -6,7 +6,11 @@ import { useSearchParams } from 'next/navigation'
 import { Lock, User, AlertCircle, ArrowRight } from 'lucide-react'
 import { loginAction } from '@/app/actions/auth'
 import { Button } from '@/components/ui/button'
+import { AppLogo } from '@/components/common/AppLogo'
 import type { ActionResult } from '@/types'
+
+const LOGIN_BG_URL =
+  'https://www.gmsbd.com/_next/image?url=%2F_next%2Fstatic%2Fmedia%2Fgms_factory_hero_1786421413494.1uj4ec1h7vk2o.jpg&w=3840&q=75'
 
 function LoginForm() {
   const searchParams = useSearchParams()
@@ -46,17 +50,17 @@ function LoginForm() {
     <div className="w-full max-w-md mx-auto">
       {/* Brand Header */}
       <div className="text-center mb-8">
-        <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-brand to-indigo-600 flex items-center justify-center text-white font-black text-2xl mx-auto shadow-lg shadow-brand/25 mb-4">
-          G
-        </div>
-        <h1 className="text-2xl font-bold text-ink tracking-tight">GMS MCD ERP</h1>
-        <p className="text-xs font-semibold text-ink-muted uppercase tracking-wider mt-1">
+        <AppLogo context="login" className="mb-4" />
+        <h1 className="text-2xl font-bold text-white tracking-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)]">
+          GMS MCD ERP
+        </h1>
+        <p className="text-xs font-semibold text-slate-100 uppercase tracking-wider mt-1 drop-shadow-[0_1px_4px_rgba(0,0,0,0.75)]">
           Needle Warehouse Management
         </p>
       </div>
 
       {/* Main Login Card */}
-      <div className="bg-white border border-surface-border rounded-erp-xl shadow-erp-lg p-6 sm:p-8">
+      <div className="bg-white/95 backdrop-blur-sm border border-surface-border rounded-erp-xl shadow-2xl p-6 sm:p-8">
         <div className="mb-6">
           <h2 className="text-lg font-semibold text-ink">Sign In to Your Account</h2>
           <p className="text-xs text-ink-muted mt-0.5">
@@ -146,7 +150,7 @@ function LoginForm() {
         </div>
       </div>
 
-      <div className="mt-6 text-center text-xs text-ink-muted">
+      <div className="mt-6 text-center text-xs text-slate-100 font-medium drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
         GMS Composite Knitting Industries Ltd. • Strictly Confidential
       </div>
     </div>
@@ -155,14 +159,35 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <React.Suspense
-      fallback={
-        <div className="w-full max-w-md mx-auto text-center p-12 text-ink-muted text-xs">
-          Loading login portal...
-        </div>
-      }
-    >
-      <LoginForm />
-    </React.Suspense>
+    <>
+      {/* Fullscreen Login-only External Factory Background + Subtle Overlay */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 z-0 pointer-events-none"
+        style={{
+          backgroundImage: `url("${LOGIN_BG_URL}")`,
+          backgroundSize: 'cover',
+          backgroundPosition: 'center',
+          backgroundRepeat: 'no-repeat',
+        }}
+      >
+        <div
+          className="absolute inset-0"
+          style={{ backgroundColor: 'rgba(0, 0, 0, 0.25)' }}
+        />
+      </div>
+
+      <div className="relative z-10">
+        <React.Suspense
+          fallback={
+            <div className="w-full max-w-md mx-auto text-center p-12 text-white text-xs drop-shadow">
+              Loading login portal...
+            </div>
+          }
+        >
+          <LoginForm />
+        </React.Suspense>
+      </div>
+    </>
   )
 }

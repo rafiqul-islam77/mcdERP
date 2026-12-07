@@ -17,9 +17,11 @@ import {
   ChevronRight,
   Layers,
   Network,
+  Tv,
 } from 'lucide-react'
 import type { CurrentUser } from '@/types'
 import { logoutAction } from '@/app/actions/auth'
+import { AppLogo } from '@/components/common/AppLogo'
 
 interface NavChild {
   label: string
@@ -106,6 +108,15 @@ export function Sidebar({
         icon: LayoutDashboard,
         href: '/dashboard',
         permission: 'dashboard.view',
+      },
+    },
+    {
+      key: 'digitalDisplay',
+      item: {
+        label: 'Digital Display',
+        icon: Tv,
+        href: '/digital-display',
+        permission: 'digital_display.view',
       },
     },
     {
@@ -238,13 +249,11 @@ export function Sidebar({
         }`}
       >
         {/* Brand Header */}
-        <div className="h-16 flex items-center gap-3 px-5 border-b border-sidebar-border bg-slate-950/40">
-          <div className="w-9 h-9 rounded-lg bg-gradient-to-tr from-brand to-indigo-600 flex items-center justify-center text-white font-black text-lg shadow-md shadow-brand/20">
-            G
-          </div>
-          <div className="flex flex-col">
-            <span className="text-white font-bold text-sm tracking-wide leading-tight">GMS MCD ERP</span>
-            <span className="text-sidebar-text-muted text-[10px] uppercase font-semibold tracking-wider">
+        <div className="h-16 flex items-center gap-3 px-4 border-b border-sidebar-border bg-slate-950/40">
+          <AppLogo context="sidebar" />
+          <div className="flex flex-col min-w-0">
+            <span className="text-white font-bold text-sm tracking-wide leading-tight truncate">GMS MCD ERP</span>
+            <span className="text-sidebar-text-muted text-[10px] uppercase font-semibold tracking-wider truncate">
               Needle Warehouse
             </span>
           </div>

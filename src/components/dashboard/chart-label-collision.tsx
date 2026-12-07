@@ -238,10 +238,11 @@ export function resolveChartSvgLabels(container: HTMLElement): void {
     const baseX = el.getAttribute('data-base-x')
     const baseY = el.getAttribute('data-base-y')
     const baseFill = el.getAttribute('data-base-fill') || '#1E293B'
+    const haloColor = el.getAttribute('data-halo-color') || '#ffffff'
     if (baseX !== null) el.setAttribute('x', baseX)
     if (baseY !== null) el.setAttribute('y', baseY)
     el.setAttribute('fill', baseFill)
-    el.setAttribute('stroke', '#ffffff')
+    el.setAttribute('stroke', haloColor)
     el.setAttribute('stroke-width', '2.5')
 
     const leader = el.parentElement?.querySelector<SVGLineElement>('line[data-chart-leader="true"]')
@@ -415,6 +416,7 @@ export interface CollidingDataLabelProps {
   index?: number
   orientation?: 'vertical' | 'horizontal'
   fill?: string
+  haloColor?: string
   fontSize?: number
   offset?: number
   leaderColor?: string
@@ -434,6 +436,7 @@ export function CollidingDataLabel({
   index = 0,
   orientation = 'vertical',
   fill = '#1E293B',
+  haloColor = '#ffffff',
   fontSize = 9.5,
   offset = 6,
   leaderColor = '#64748B',
@@ -478,10 +481,11 @@ export function CollidingDataLabel({
         data-bar-height={Math.abs(nh)}
         data-orientation={orientation}
         data-base-fill={fill}
+        data-halo-color={haloColor}
         x={baseX}
         y={baseY}
         fill={fill}
-        stroke="#ffffff"
+        stroke={haloColor}
         strokeWidth={2.5}
         paintOrder="stroke"
         fontSize={fontSize}

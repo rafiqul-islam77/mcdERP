@@ -15,6 +15,14 @@ import {
   type RawOrganogramEmployeeInput,
 } from '@/lib/organogram/hierarchy'
 import { loadOrganogramData } from '@/lib/organogram/server'
+import {
+  ALL_DIGITAL_DISPLAY_SETTING_KEYS,
+  DIGITAL_DISPLAY_SETTING_KEYS,
+  DIGITAL_DISPLAY_SETTING_META,
+  extractDigitalDisplaySettings,
+  validateDigitalDisplaySettingsInput,
+} from '@/lib/digital-display/display-settings'
+import type { DigitalDisplaySettings } from '@/lib/digital-display/display-types'
 import type {
   OrganogramGeneralSettings,
   OrganogramPagePayload,
@@ -810,6 +818,7 @@ export async function saveOrganogramSettingsAction(input: {
 
     revalidatePath('/administration/system-settings')
     revalidatePath('/organogram')
+    revalidatePath('/digital-display')
 
     return {
       success: true,
@@ -824,6 +833,126 @@ export async function saveOrganogramSettingsAction(input: {
     return {
       success: false,
       error: err?.message || 'Failed to save Organogram settings.',
+    }
+  }
+}
+
+/**
+ * Validates and persists Digital Display Board configuration in public.system_settings.
+ * Strictly gated by admin.settings.edit (or Site Admin).
+ */
+export async function saveDigitalDisplaySettingsAction(
+  input: DigitalDisplaySettings
+): Promise<ActionResult<DigitalDisplaySettings>> {
+  const actor = await requireActiveAccount()
+  const canEdit = actor.isSiteAdmin || (await hasPermission(actor.profile.id, 'admin.settings.edit'))
+
+  if (!canEdit) {
+    return {
+      success: false,
+      error: 'Unauthorized: You do not have permission to modify Digital Display settings.',
+    }
+  }
+
+  const validation = validateDigitalDisplaySettingsInput(input)
+  if (!validation.valid || !validation.normalized) {
+    return {
+      success: false,
+      error: validation.error || 'Invalid Digital Display settings.',
+    }
+  }
+
+  const normalized = validation.normalized
+  const admin = getAdminClient()
+
+  try {
+    const entries: Array<{ key: string; value: string }> = [
+      { key: DIGITAL_DISPLAY_SETTING_KEYS.ENABLED, value: String(normalized.enabled) },
+      { key: DIGITAL_DISPLAY_SETTING_KEYS.TITLE, value: normalized.title },
+      { key: DIGITAL_DISPLAY_SETTING_KEYS.THEME, value: normalized.theme },
+      { key: DIGITAL_DISPLAY_SETTING_KEYS.AUTO_ROTATE, value: String(normalized.autoRotate) },
+      {
+        key: DIGITAL_DISPLAY_SETTING_KEYS.SCREEN1_DURATION,
+        value: String(normalized.screen1Duration),
+      },
+      {
+        key: DIGITAL_DISPLAY_SETTING_KEYS.SCREEN2_DURATION,
+        value: String(normalized.screen2Duration),
+      },
+      {
+        key: DIGITAL_DISPLAY_SETTING_KEYS.SCREEN3_DURATION,
+        value: String(normalized.screen3Duration),
+      },
+      {
+        key: DIGITAL_DISPLAY_SETTING_KEYS.SCREEN4_DURATION,
+        value: String(normalized.screen4Duration),
+      },
+      {
+        key: DIGITAL_DISPLAY_SETTING_KEYS.REFRESH_INTERVAL,
+        value: String(normalized.refreshInterval),
+      },
+      {
+        key: DIGITAL_DISPLAY_SETTING_KEYS.SHOW_STOCK_ALERTS,
+        value: String(normalized.showStockAlerts),
+      },
+      {
+        key: DIGITAL_DISPLAY_SETTING_KEYS.SHOW_ORGANOGRAM,
+        value: String(normalized.showOrganogram),
+      },
+    ]
+
+    const { data: existingRows } = await admin
+      .from('system_settings')
+      .select('setting_key, setting_value')
+      .in('setting_key', ALL_DIGITAL_DISPLAY_SETTING_KEYS)
+
+    const oldSettings = extractDigitalDisplaySettings(existingRows ?? [])
+    const nowIso = new Date().toISOString()
+
+    for (const entry of entries) {
+      const meta = DIGITAL_DISPLAY_SETTING_META[entry.key]
+      const { error: upsertErr } = await admin.from('system_settings').upsert(
+        {
+          setting_key: entry.key,
+          setting_value: entry.value,
+          setting_type: meta.setting_type,
+          section: meta.section,
+          label: meta.label,
+          description: meta.description,
+          updated_by: actor.profile.id,
+          updated_at: nowIso,
+        },
+        { onConflict: 'setting_key' }
+      )
+      if (upsertErr) throw upsertErr
+    }
+
+    await createAuditLog({
+      actorUserId: actor.profile.id,
+      eventType: 'SYSTEM_SETTING_UPDATED',
+      entityType: 'system_settings',
+      entityId: 'digital_display',
+      oldData: oldSettings as unknown as Record<string, unknown>,
+      newData: normalized as unknown as Record<string, unknown>,
+      metadata: {
+        section: 'digital_display',
+        changed_by: actor.profile.name,
+      },
+    })
+
+    revalidatePath('/administration/system-settings')
+    revalidatePath('/digital-display')
+
+    return {
+      success: true,
+      message: 'Digital Display settings saved successfully.',
+      data: normalized,
+    }
+  } catch (err: any) {
+    console.error('[saveDigitalDisplaySettingsAction] error:', err)
+    return {
+      success: false,
+      error: err?.message || 'Failed to save Digital Display settings.',
     }
   }
 }

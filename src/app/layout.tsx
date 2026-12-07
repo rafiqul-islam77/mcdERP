@@ -12,10 +12,15 @@ const inter = Inter({
 
 export const metadata: Metadata = {
   title: {
-    default: 'GMS ERP',
-    template: '%s | GMS ERP',
+    default: 'GMS MCD ERP',
+    template: '%s | GMS MCD ERP',
   },
   description: 'GMS Needle Management Enterprise Resource Planning System',
+  icons: {
+    icon: [{ url: '/logo.webp', type: 'image/webp' }],
+    shortcut: ['/logo.webp'],
+    apple: [{ url: '/logo.webp', type: 'image/webp' }],
+  },
 }
 
 export default function RootLayout({

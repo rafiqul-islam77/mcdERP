@@ -51,13 +51,14 @@ async function authorizeAvatarAccess(targetUserId: string, mode: 'read' | 'write
     if (actor.isSiteAdmin) {
       hasAdminUsersView = true
     } else if (mode === 'read') {
-      const [canViewUsers, canViewOrganogram, canViewSettings] = await Promise.all([
+      const [canViewUsers, canViewOrganogram, canViewSettings, canViewDisplay] = await Promise.all([
         hasPermission(actor.profile.id, PERMISSIONS.ADMIN.USERS.VIEW),
         hasPermission(actor.profile.id, PERMISSIONS.ORGANOGRAM.VIEW),
         hasPermission(actor.profile.id, PERMISSIONS.ADMIN.SETTINGS.VIEW),
+        hasPermission(actor.profile.id, PERMISSIONS.DIGITAL_DISPLAY.VIEW),
       ])
       hasAdminUsersView = canViewUsers
-      if (!canViewUsers && !canViewOrganogram && !canViewSettings) {
+      if (!canViewUsers && !canViewOrganogram && !canViewSettings && !canViewDisplay) {
         return {
           errorResponse: NextResponse.json(
             { success: false, error: 'Unauthorized: You do not have permission to view this profile picture.' },
