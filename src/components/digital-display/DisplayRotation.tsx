@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Tv, ShieldAlert, LayoutDashboard, RefreshCw } from 'lucide-react'
 import type { DigitalDisplayDataPayload } from '@/lib/digital-display/display-types'
-import { DisplayLayout } from './DisplayLayout'
+import { DisplayLayout, getDisplayThemeTokens } from './DisplayLayout'
 import { DisplayHeader, type DisplayScreenMeta } from './DisplayHeader'
 import { LiveOperationsScreen } from './LiveOperationsScreen'
 import { StockMonitoringScreen } from './StockMonitoringScreen'
@@ -300,18 +300,21 @@ export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
   }, [])
 
   if (accessError) {
+    const tokens = getDisplayThemeTokens(payload.settings.theme)
     return (
       <DisplayLayout theme={payload.settings.theme}>
-        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-4">
-          <ShieldAlert className="w-16 h-16 text-rose-400" />
-          <h2 className="text-2xl font-black text-white">Access Denied</h2>
-          <p className="text-slate-300 max-w-md">{accessError}</p>
-          <Link
-            href="/dashboard"
-            className="px-4 py-2 rounded-lg bg-blue-600 text-white font-bold text-sm hover:bg-blue-500"
-          >
-            Return to Dashboard
-          </Link>
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+          <div className={`${tokens.cardClass} p-10 max-w-md flex flex-col items-center gap-4`}>
+            <ShieldAlert className="w-16 h-16 text-[#DC2626]" />
+            <h2 className="text-2xl font-black text-[#17243B]">Access Denied</h2>
+            <p className="text-[#64748B]">{accessError}</p>
+            <Link
+              href="/dashboard"
+              className="px-4 py-2 rounded-xl bg-[#2563EB] text-white font-bold text-sm hover:bg-[#1D4ED8]"
+            >
+              Return to Dashboard
+            </Link>
+          </div>
         </div>
       </DisplayLayout>
     )
@@ -341,33 +344,35 @@ export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
       />
 
       {!payload.enabled ? (
-        <main className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-4">
-          <Tv className="w-16 h-16 text-amber-400 opacity-75" />
-          <h2 className="text-3xl font-black text-white uppercase tracking-wide">
-            Digital Display Board Paused by Administrator
-          </h2>
-          <p className="text-slate-300 text-lg max-w-xl">
-            This display will automatically resume once re-enabled under Administration → System Settings → Digital Display Settings.
-          </p>
-          {payload.canControlDisplay && (
-            <div className="flex items-center gap-3 mt-2">
-              <button
-                type="button"
-                onClick={() => void refreshPayload()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-800 border border-slate-600 text-white font-bold text-sm hover:bg-slate-700"
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span>Check Status</span>
-              </button>
-              <Link
-                href="/administration/system-settings"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white font-bold text-sm hover:bg-blue-500"
-              >
-                <LayoutDashboard className="w-4 h-4" />
-                <span>Open System Settings</span>
-              </Link>
-            </div>
-          )}
+        <main className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+          <div className="bg-white border border-[#E2E8F0] rounded-[18px] shadow-[0_4px_18px_rgba(15,23,42,0.06)] p-10 max-w-xl flex flex-col items-center gap-4">
+            <Tv className="w-16 h-16 text-[#F59E0B]" />
+            <h2 className="text-3xl font-black text-[#17243B] uppercase tracking-wide">
+              Digital Display Board Paused by Administrator
+            </h2>
+            <p className="text-[#64748B] text-lg">
+              This display will automatically resume once re-enabled under Administration → System Settings → Digital Display Settings.
+            </p>
+            {payload.canControlDisplay && (
+              <div className="flex items-center gap-3 mt-2">
+                <button
+                  type="button"
+                  onClick={() => void refreshPayload()}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[#17243B] font-bold text-sm hover:bg-[#EFF6FF]"
+                >
+                  <RefreshCw className="w-4 h-4 text-[#2563EB]" />
+                  <span>Check Status</span>
+                </button>
+                <Link
+                  href="/administration/system-settings"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2563EB] text-white font-bold text-sm hover:bg-[#1D4ED8]"
+                >
+                  <LayoutDashboard className="w-4 h-4" />
+                  <span>Open System Settings</span>
+                </Link>
+              </div>
+            )}
+          </div>
         </main>
       ) : (
         <main className="relative flex-1 min-h-0 w-full overflow-hidden">

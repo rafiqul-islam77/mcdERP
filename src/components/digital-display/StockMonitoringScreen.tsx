@@ -23,7 +23,11 @@ import {
 } from '@/components/dashboard/chart-label-collision'
 import type { DigitalDisplayDataPayload } from '@/lib/digital-display/display-types'
 import { DisplayKPICard } from './DisplayKPICard'
-import { getDisplayThemeTokens } from './DisplayLayout'
+import {
+  DISPLAY_CATEGORICAL_PALETTE,
+  DISPLAY_GRADIENTS,
+  getDisplayThemeTokens,
+} from './DisplayLayout'
 
 interface StockMonitoringScreenProps {
   payload: DigitalDisplayDataPayload
@@ -57,7 +61,12 @@ export function StockMonitoringScreen({
   }, [normal])
 
   const normalDistData = React.useMemo(() => {
-    return (normal?.stockDistribution ?? []).filter((d) => d.quantity > 0)
+    return (normal?.stockDistribution ?? [])
+      .filter((d) => d.quantity > 0)
+      .map((d) => ({
+        ...d,
+        displayColor: d.key === 'RUNNING' ? '#2563EB' : '#8B5CF6',
+      }))
   }, [normal])
 
   const sixMonthTrend = React.useMemo(() => {
@@ -85,16 +94,16 @@ export function StockMonitoringScreen({
   const hasTrendData = sixMonthTrend.some((p) => p.Regular > 0 || p.New > 0)
 
   return (
-    <div className="h-full w-full px-4 lg:px-6 2xl:px-8 py-3 2xl:py-5 flex flex-col gap-3 2xl:gap-4">
+    <div className="h-full w-full px-4 lg:px-6 2xl:px-8 py-3 2xl:py-4 flex flex-col gap-3 2xl:gap-4">
       {/* Screen Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 rounded-2xl px-4 py-2.5 bg-gradient-to-r from-[#F5F3FF] via-[#EFF6FF] to-white border border-[#DDD6FE] border-l-4 border-l-[#8B5CF6] shadow-[0_2px_10px_rgba(124,58,237,0.06)]">
         <div className="flex items-center gap-2.5">
-          <span className="w-2 h-7 rounded-full bg-blue-500" />
-          <h2 className="font-black uppercase tracking-wider text-white text-[clamp(16px,1.35vw,32px)]">
+          <span className="w-2 h-6 rounded-full bg-gradient-to-b from-[#2563EB] to-[#8B5CF6]" />
+          <h2 className="font-black uppercase tracking-wider text-[#17243B] text-[clamp(16px,1.3vw,30px)]">
             NEEDLE STOCK &amp; INVENTORY MONITORING
           </h2>
         </div>
-        <span className="text-[clamp(11px,0.8vw,17px)] font-semibold text-slate-300 font-mono">
+        <span className="px-3 py-1 rounded-full bg-white border border-[#E2E8F0] text-[clamp(11px,0.78vw,16px)] font-bold text-[#334155] font-mono">
           Closing Balances as of {payload.businessDate}
         </span>
       </div>
@@ -106,12 +115,13 @@ export function StockMonitoringScreen({
           value={formatChartQuantity(normal?.kpis.runningStock ?? 0)}
           unit="PCS"
           subtitle="Normal — Regular Needle"
-          accentClass="border-l-blue-600"
-          valueColorClass="text-blue-400"
-          panelClass={tokens.panelBg}
+          accentClass="border-l-[#2563EB]"
+          valueColorClass="text-[#1D4ED8]"
+          panelClass={tokens.cardClass}
           badgeText="NORMAL"
-          badgeClass="bg-blue-600/25 text-blue-300 border-blue-500/40"
-          icon={<Layers className="w-5 h-5 text-blue-400" />}
+          badgeClass="bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]"
+          iconWrapperClass="bg-[#EFF6FF] border border-[#BFDBFE]"
+          icon={<Layers className="w-5 h-5 text-[#2563EB]" />}
           compact
         />
 
@@ -120,12 +130,13 @@ export function StockMonitoringScreen({
           value={formatChartQuantity(normal?.kpis.newStock ?? 0)}
           unit="PCS"
           subtitle="Normal — New Needle"
-          accentClass="border-l-purple-500"
-          valueColorClass="text-purple-400"
-          panelClass={tokens.panelBg}
+          accentClass="border-l-[#8B5CF6]"
+          valueColorClass="text-[#6D28D9]"
+          panelClass={tokens.cardClass}
           badgeText="NORMAL"
-          badgeClass="bg-purple-600/25 text-purple-300 border-purple-500/40"
-          icon={<Layers className="w-5 h-5 text-purple-400" />}
+          badgeClass="bg-[#F5F3FF] text-[#6D28D9] border-[#DDD6FE]"
+          iconWrapperClass="bg-[#F5F3FF] border border-[#DDD6FE]"
+          icon={<Layers className="w-5 h-5 text-[#8B5CF6]" />}
           compact
         />
 
@@ -134,12 +145,11 @@ export function StockMonitoringScreen({
           value={formatChartQuantity(totalNormal)}
           unit="PCS"
           subtitle="Combined Regular + New"
-          accentClass="border-l-indigo-500"
-          valueColorClass="text-indigo-300"
-          panelClass={tokens.panelBg}
+          gradientBackground={DISPLAY_GRADIENTS.blueToPurple}
+          isDarkGradient
           badgeText="NORMAL TOTAL"
-          badgeClass="bg-indigo-600/25 text-indigo-300 border-indigo-400/40"
-          icon={<Boxes className="w-5 h-5 text-indigo-300" />}
+          iconWrapperClass="bg-white/20 border border-white/25"
+          icon={<Boxes className="w-5 h-5 text-white" />}
           compact
         />
 
@@ -150,12 +160,11 @@ export function StockMonitoringScreen({
           subtitle={`Separate Inventory • Active Floors: ${
             idle?.kpis.activeIdleFloorsCount ?? 0
           } / ${idle?.kpis.totalAuthorizedFloorsCount ?? 0}`}
-          accentClass="border-l-amber-500"
-          valueColorClass="text-amber-300"
-          panelClass="bg-gradient-to-br from-[#1f1b10]/95 to-[#122624]/95 border border-amber-500/45 shadow-2xl"
+          gradientBackground={DISPLAY_GRADIENTS.emeraldToTeal}
+          isDarkGradient
           badgeText="IDLE ONLY"
-          badgeClass="bg-amber-500/25 text-amber-200 border-amber-400/50"
-          icon={<Clock className="w-5 h-5 text-amber-300" />}
+          iconWrapperClass="bg-white/20 border border-white/25"
+          icon={<Clock className="w-5 h-5 text-white" />}
           compact
         />
       </div>
@@ -164,21 +173,23 @@ export function StockMonitoringScreen({
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 grid-rows-2 gap-3 2xl:gap-4">
         {/* B. Floor-wise Normal Stock Horizontal Bars */}
         <div
-          className={`lg:col-span-7 rounded-xl ${tokens.panelBg} p-3 lg:p-4 flex flex-col min-h-0`}
+          className={`lg:col-span-7 ${tokens.cardClass} p-3 lg:p-4 flex flex-col min-h-0`}
         >
           <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
-            <h3 className="font-extrabold uppercase tracking-wide text-white text-[clamp(13px,1vw,22px)] flex items-center gap-2">
-              <Boxes className="w-4 h-4 text-blue-400" />
+            <h3 className="font-extrabold uppercase tracking-wide text-[#17243B] text-[clamp(13px,1vw,22px)] flex items-center gap-2">
+              <span className="p-1.5 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#2563EB]">
+                <Boxes className="w-4 h-4" />
+              </span>
               <span>FLOOR-WISE NORMAL NEEDLE STOCK</span>
             </h3>
-            <span className="text-[clamp(10px,0.75vw,15px)] font-mono font-bold text-cyan-300">
+            <span className="px-2.5 py-0.5 rounded-full bg-[#ECFEFF] border border-[#A5F3FC] text-[clamp(10px,0.75vw,15px)] font-mono font-extrabold text-[#0E7490]">
               Total: {formatChartQuantity(totalNormal)} PCS
             </span>
           </div>
 
           <div ref={floorBarRef} className="flex-1 min-h-[150px] w-full">
             {floorStockData.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-slate-400 text-sm">
+              <div className="h-full flex items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] text-[#475569] text-sm font-semibold">
                 No positive Normal floor stock recorded
               </div>
             ) : (
@@ -188,12 +199,6 @@ export function StockMonitoringScreen({
                   layout="vertical"
                   margin={{ top: 4, right: 78, left: 6, bottom: 4 }}
                 >
-                  <defs>
-                    <linearGradient id={`ddFloorStock-${uid}`} x1="0" y1="0" x2="1" y2="0">
-                      <stop offset="0%" stopColor="#2563EB" />
-                      <stop offset="100%" stopColor="#06B6D4" />
-                    </linearGradient>
-                  </defs>
                   <CartesianGrid
                     strokeDasharray="3 3"
                     horizontal={false}
@@ -216,21 +221,26 @@ export function StockMonitoringScreen({
                   />
                   <Bar
                     dataKey="Stock"
-                    fill={`url(#ddFloorStock-${uid})`}
-                    radius={[0, 6, 6, 0]}
+                    radius={[0, 7, 7, 0]}
                     maxBarSize={20}
                     isAnimationActive={false}
                   >
+                    {floorStockData.map((entry, idx) => (
+                      <Cell
+                        key={entry.name}
+                        fill={DISPLAY_CATEGORICAL_PALETTE[idx % DISPLAY_CATEGORICAL_PALETTE.length]}
+                      />
+                    ))}
                     <LabelList
                       dataKey="Stock"
                       content={
                         <CollidingDataLabel
                           orientation="horizontal"
-                          fill="#F8FAFC"
+                          fill="#17243B"
                           haloColor={tokens.chartHaloColor}
                           fontSize={12}
                           offset={8}
-                          leaderColor="#38BDF8"
+                          leaderColor="#2563EB"
                         />
                       }
                     />
@@ -243,14 +253,16 @@ export function StockMonitoringScreen({
 
         {/* C. Normal Stock Distribution (Regular vs New Donut) */}
         <div
-          className={`lg:col-span-5 rounded-xl ${tokens.panelBg} p-3 lg:p-4 flex flex-col min-h-0`}
+          className={`lg:col-span-5 ${tokens.cardClass} p-3 lg:p-4 flex flex-col min-h-0`}
         >
           <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
-            <h3 className="font-extrabold uppercase tracking-wide text-white text-[clamp(13px,1vw,22px)] flex items-center gap-2">
-              <PieIcon className="w-4 h-4 text-purple-400" />
+            <h3 className="font-extrabold uppercase tracking-wide text-[#17243B] text-[clamp(13px,1vw,22px)] flex items-center gap-2">
+              <span className="p-1.5 rounded-lg bg-[#F5F3FF] border border-[#DDD6FE] text-[#8B5CF6]">
+                <PieIcon className="w-4 h-4" />
+              </span>
               <span>NORMAL STOCK DISTRIBUTION</span>
             </h3>
-            <span className="text-[11px] 2xl:text-sm font-bold text-slate-400 uppercase">
+            <span className="px-2.5 py-0.5 rounded-full bg-[#F5F3FF] border border-[#DDD6FE] text-[11px] 2xl:text-xs font-extrabold text-[#6D28D9] uppercase">
               REGULAR VS NEW
             </span>
           </div>
@@ -258,7 +270,7 @@ export function StockMonitoringScreen({
           <div className="flex-1 min-h-0 grid grid-cols-12 gap-3 items-center">
             <div className="col-span-6 h-full min-h-[150px] relative">
               {normalDistData.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-slate-400 text-xs">
+                <div className="h-full flex items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] text-[#475569] text-xs font-semibold">
                   No Normal stock data
                 </div>
               ) : (
@@ -272,24 +284,24 @@ export function StockMonitoringScreen({
                         innerRadius="58%"
                         outerRadius="86%"
                         paddingAngle={3}
-                        stroke="#0b152a"
-                        strokeWidth={2}
+                        stroke="#FFFFFF"
+                        strokeWidth={3}
                         isAnimationActive={false}
                       >
                         {normalDistData.map((entry) => (
-                          <Cell key={entry.key} fill={entry.color} />
+                          <Cell key={entry.key} fill={entry.displayColor} />
                         ))}
                       </Pie>
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                    <span className="text-[10px] 2xl:text-xs font-bold uppercase text-slate-400">
+                    <span className="text-[10px] 2xl:text-xs font-bold uppercase text-[#64748B]">
                       TOTAL NORMAL
                     </span>
-                    <span className="font-black font-mono text-white text-[clamp(18px,1.5vw,32px)] leading-tight">
+                    <span className="font-black font-mono text-[#17243B] text-[clamp(18px,1.5vw,32px)] leading-tight">
                       {formatChartQuantity(totalNormal)}
                     </span>
-                    <span className="text-[10px] 2xl:text-xs font-bold text-slate-400">
+                    <span className="text-[10px] 2xl:text-xs font-bold text-[#64748B]">
                       PCS
                     </span>
                   </div>
@@ -298,49 +310,62 @@ export function StockMonitoringScreen({
             </div>
 
             <div className="col-span-6 space-y-2.5">
-              {normalDistData.map((slice) => (
-                <div
-                  key={slice.key}
-                  className={`p-3 rounded-lg ${tokens.panelSubtleBg} flex flex-col gap-1`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 font-bold text-[clamp(12px,0.85vw,18px)] text-white">
+              {normalDistData.map((slice) => {
+                const isRegular = slice.key === 'RUNNING'
+                return (
+                  <div
+                    key={slice.key}
+                    className={`p-3 rounded-xl border flex flex-col gap-1 ${
+                      isRegular
+                        ? 'bg-[#EFF6FF] border-[#BFDBFE]'
+                        : 'bg-[#F5F3FF] border-[#DDD6FE]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 font-bold text-[clamp(12px,0.85vw,18px)] text-[#17243B]">
+                        <span
+                          className="w-3 h-3 rounded-full shrink-0"
+                          style={{ backgroundColor: slice.displayColor }}
+                        />
+                        <span>{isRegular ? 'REGULAR' : 'NEW'}</span>
+                      </span>
                       <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: slice.color }}
-                      />
-                      <span>{slice.key === 'RUNNING' ? 'REGULAR' : 'NEW'}</span>
-                    </span>
-                    <span className="font-mono font-extrabold text-cyan-300 text-[clamp(12px,0.85vw,18px)]">
-                      {slice.percentage}%
-                    </span>
+                        className={`font-mono font-extrabold text-[clamp(12px,0.85vw,18px)] ${
+                          isRegular ? 'text-[#1D4ED8]' : 'text-[#6D28D9]'
+                        }`}
+                      >
+                        {slice.percentage}%
+                      </span>
+                    </div>
+                    <div className="font-mono font-black text-[#17243B] text-[clamp(18px,1.4vw,30px)]">
+                      {formatChartQuantity(slice.quantity)}{' '}
+                      <span className="text-xs font-bold text-[#475569]">PCS</span>
+                    </div>
                   </div>
-                  <div className="font-mono font-black text-white text-[clamp(18px,1.4vw,30px)]">
-                    {formatChartQuantity(slice.quantity)}{' '}
-                    <span className="text-xs font-bold text-slate-400">PCS</span>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         </div>
 
         {/* D. Monthly Closing Stock Trend (Last 6 Months — Regular & New) */}
         <div
-          className={`lg:col-span-7 rounded-xl ${tokens.panelBg} p-3 lg:p-4 flex flex-col min-h-0`}
+          className={`lg:col-span-7 ${tokens.cardClass} p-3 lg:p-4 flex flex-col min-h-0`}
         >
           <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
-            <h3 className="font-extrabold uppercase tracking-wide text-white text-[clamp(13px,1vw,22px)] flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-cyan-400" />
+            <h3 className="font-extrabold uppercase tracking-wide text-[#17243B] text-[clamp(13px,1vw,22px)] flex items-center gap-2">
+              <span className="p-1.5 rounded-lg bg-[#ECFEFF] border border-[#A5F3FC] text-[#0891B2]">
+                <TrendingUp className="w-4 h-4" />
+              </span>
               <span>6-MONTH NORMAL CLOSING STOCK TREND</span>
             </h3>
-            <div className="flex items-center gap-4 text-[clamp(11px,0.75vw,15px)] font-bold">
-              <span className="inline-flex items-center gap-1.5 text-blue-300">
-                <span className="w-3 h-3 rounded-full bg-[#3B82F6]" />
+            <div className="flex items-center gap-2 text-[clamp(11px,0.75vw,15px)] font-extrabold">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8]">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#2563EB]" />
                 <span>Regular</span>
               </span>
-              <span className="inline-flex items-center gap-1.5 text-purple-300">
-                <span className="w-3 h-3 rounded-full bg-[#A855F7]" />
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F5F3FF] border border-[#DDD6FE] text-[#6D28D9]">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#8B5CF6]" />
                 <span>New</span>
               </span>
             </div>
@@ -348,7 +373,7 @@ export function StockMonitoringScreen({
 
           <div ref={trendChartRef} className="flex-1 min-h-[150px] w-full">
             {!hasTrendData ? (
-              <div className="h-full flex items-center justify-center text-slate-400 text-sm">
+              <div className="h-full flex items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] text-[#475569] text-sm font-semibold">
                 No historical monthly closing stock available
               </div>
             ) : (
@@ -359,12 +384,12 @@ export function StockMonitoringScreen({
                 >
                   <defs>
                     <linearGradient id={`ddRegArea-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#3B82F6" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#3B82F6" stopOpacity={0.02} />
+                      <stop offset="5%" stopColor="#2563EB" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="#2563EB" stopOpacity={0.02} />
                     </linearGradient>
                     <linearGradient id={`ddNewArea-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#A855F7" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#A855F7" stopOpacity={0.02} />
+                      <stop offset="5%" stopColor="#8B5CF6" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="#8B5CF6" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke={tokens.gridLine} />
@@ -384,10 +409,10 @@ export function StockMonitoringScreen({
                   <Area
                     type="monotone"
                     dataKey="Regular"
-                    stroke="#3B82F6"
+                    stroke="#2563EB"
                     strokeWidth={3}
                     fill={`url(#ddRegArea-${uid})`}
-                    dot={{ r: 4, fill: '#3B82F6', stroke: '#ffffff', strokeWidth: 2 }}
+                    dot={{ r: 4, fill: '#2563EB', stroke: '#ffffff', strokeWidth: 2 }}
                     isAnimationActive={false}
                   >
                     <LabelList
@@ -395,11 +420,11 @@ export function StockMonitoringScreen({
                       content={
                         <CollidingDataLabel
                           orientation="vertical"
-                          fill="#93C5FD"
+                          fill="#1D4ED8"
                           haloColor={tokens.chartHaloColor}
                           fontSize={11}
                           offset={9}
-                          leaderColor="#3B82F6"
+                          leaderColor="#2563EB"
                         />
                       }
                     />
@@ -407,10 +432,10 @@ export function StockMonitoringScreen({
                   <Area
                     type="monotone"
                     dataKey="New"
-                    stroke="#A855F7"
+                    stroke="#8B5CF6"
                     strokeWidth={3}
                     fill={`url(#ddNewArea-${uid})`}
-                    dot={{ r: 4, fill: '#A855F7', stroke: '#ffffff', strokeWidth: 2 }}
+                    dot={{ r: 4, fill: '#8B5CF6', stroke: '#ffffff', strokeWidth: 2 }}
                     isAnimationActive={false}
                   >
                     <LabelList
@@ -418,11 +443,11 @@ export function StockMonitoringScreen({
                       content={
                         <CollidingDataLabel
                           orientation="vertical"
-                          fill="#D8B4FE"
+                          fill="#6D28D9"
                           haloColor={tokens.chartHaloColor}
                           fontSize={11}
                           offset={9}
-                          leaderColor="#A855F7"
+                          leaderColor="#8B5CF6"
                         />
                       }
                     />
@@ -434,41 +459,45 @@ export function StockMonitoringScreen({
         </div>
 
         {/* E. Separate Idle Stock Panel */}
-        <div className="lg:col-span-5 rounded-xl bg-gradient-to-br from-[#1d180e]/95 via-[#172026]/95 to-[#0f2422]/95 border border-amber-500/45 p-3 lg:p-4 flex flex-col min-h-0 shadow-2xl">
+        <div
+          className={`lg:col-span-5 ${tokens.pastelTealCardClass} border-l-4 border-l-[#14B8A6] p-3 lg:p-4 flex flex-col min-h-0`}
+        >
           <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
             <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-amber-400" />
-              <h3 className="font-extrabold uppercase tracking-wide text-amber-200 text-[clamp(13px,1vw,22px)]">
+              <span className="p-1.5 rounded-lg bg-white border border-[#99F6E4] text-[#0F766E]">
+                <Clock className="w-4 h-4" />
+              </span>
+              <h3 className="font-extrabold uppercase tracking-wide text-[#0F766E] text-[clamp(13px,1vw,22px)]">
                 IDLE NEEDLE STOCK BY FLOOR
               </h3>
             </div>
-            <span className="px-2 py-0.5 rounded-full text-[10px] 2xl:text-xs font-extrabold uppercase bg-amber-500/20 text-amber-200 border border-amber-400/40">
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] 2xl:text-xs font-extrabold uppercase bg-white text-[#0F766E] border border-[#99F6E4]">
               SEPARATE IDLE METRIC
             </span>
           </div>
 
           <div className="grid grid-cols-3 gap-2 mb-2.5 shrink-0">
-            <div className="rounded-lg bg-black/30 border border-amber-500/25 px-2.5 py-1.5">
-              <span className="block text-[10px] uppercase font-bold text-amber-300/80">
+            <div className="rounded-xl bg-white border border-[#99F6E4] px-2.5 py-1.5 shadow-2xs">
+              <span className="block text-[10px] uppercase font-bold text-[#64748B]">
                 Today Recv
               </span>
-              <span className="font-mono font-black text-teal-300 text-[clamp(14px,1.05vw,22px)]">
+              <span className="font-mono font-black text-[#0F766E] text-[clamp(14px,1.05vw,22px)]">
                 {formatChartQuantity(idle?.kpis.todayReceived ?? 0)}
               </span>
             </div>
-            <div className="rounded-lg bg-black/30 border border-amber-500/25 px-2.5 py-1.5">
-              <span className="block text-[10px] uppercase font-bold text-amber-300/80">
+            <div className="rounded-xl bg-white border border-[#FED7AA] px-2.5 py-1.5 shadow-2xs">
+              <span className="block text-[10px] uppercase font-bold text-[#64748B]">
                 Today Delv
               </span>
-              <span className="font-mono font-black text-orange-300 text-[clamp(14px,1.05vw,22px)]">
+              <span className="font-mono font-black text-[#C2410C] text-[clamp(14px,1.05vw,22px)]">
                 {formatChartQuantity(idle?.kpis.todayDelivery ?? 0)}
               </span>
             </div>
-            <div className="rounded-lg bg-black/30 border border-amber-500/25 px-2.5 py-1.5">
-              <span className="block text-[10px] uppercase font-bold text-amber-300/80">
+            <div className="rounded-xl bg-white border border-[#A7F3D0] px-2.5 py-1.5 shadow-2xs">
+              <span className="block text-[10px] uppercase font-bold text-[#64748B]">
                 Month Delv
               </span>
-              <span className="font-mono font-black text-amber-200 text-[clamp(14px,1.05vw,22px)]">
+              <span className="font-mono font-black text-[#047857] text-[clamp(14px,1.05vw,22px)]">
                 {formatChartQuantity(idle?.kpis.monthlyDelivery ?? 0)}
               </span>
             </div>
@@ -476,23 +505,23 @@ export function StockMonitoringScreen({
 
           <div className="flex-1 min-h-0 flex flex-col justify-center space-y-2 overflow-hidden">
             {idleTopFloors.length === 0 ? (
-              <div className="text-center text-amber-200/70 text-xs font-semibold py-6 border border-dashed border-amber-500/30 rounded-lg">
+              <div className="text-center text-[#0F766E] text-xs font-semibold py-6 border border-dashed border-[#99F6E4] rounded-xl bg-white/80">
                 Zero Idle Needle stock across authorized floors
               </div>
             ) : (
               idleTopFloors.map((fl) => (
                 <div key={fl.floorId} className="space-y-1">
                   <div className="flex items-center justify-between text-[clamp(11px,0.8vw,16px)] font-bold">
-                    <span className="text-amber-100 truncate">
+                    <span className="text-[#17243B] truncate">
                       {fl.floorCode ? `${fl.floorCode} — ${fl.floorName}` : fl.floorName}
                     </span>
-                    <span className="font-mono text-teal-300 shrink-0">
+                    <span className="font-mono font-extrabold text-[#0F766E] shrink-0">
                       {formatChartQuantity(fl.stock)} PCS
                     </span>
                   </div>
-                  <div className="h-2.5 rounded-full bg-slate-900/80 overflow-hidden">
+                  <div className="h-2.5 rounded-full bg-[#CCFBF1] overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-amber-500 to-teal-400"
+                      className="h-full rounded-full bg-gradient-to-r from-[#14B8A6] to-[#F59E0B]"
                       style={{ width: `${fl.pctOfMax}%` }}
                     />
                   </div>

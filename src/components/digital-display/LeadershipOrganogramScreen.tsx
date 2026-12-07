@@ -39,7 +39,7 @@ function TVPortrait({
 
   return (
     <div
-      className={`relative ${sizeClass} aspect-[35/45] rounded-lg overflow-hidden border-2 ${ringClass} bg-slate-900 shrink-0 shadow-lg`}
+      className={`relative ${sizeClass} aspect-[35/45] rounded-xl overflow-hidden border-2 ${ringClass} bg-white shrink-0 shadow-xs`}
     >
       {showImg ? (
         // eslint-disable-next-line @next/next/no-img-element
@@ -51,7 +51,7 @@ function TVPortrait({
           draggable={false}
         />
       ) : (
-        <div className="w-full h-full bg-gradient-to-br from-blue-800 via-indigo-900 to-slate-900 flex items-center justify-center text-white font-black text-xl">
+        <div className="w-full h-full bg-gradient-to-br from-[#2563EB] to-[#7C3AED] flex items-center justify-center text-white font-black text-xl">
           {getInitials(employee.name)}
         </div>
       )}
@@ -72,34 +72,38 @@ function LeadershipSpotlightCard({
 
   return (
     <div
-      className={`rounded-xl px-4 py-3 2xl:px-6 2xl:py-4 flex items-center gap-4 border-2 shadow-2xl ${
+      className={`rounded-[18px] px-4 py-3 2xl:px-6 2xl:py-4 flex items-center gap-4 bg-white border border-l-4 shadow-[0_6px_22px_rgba(15,23,42,0.06)] ${
         isDept
-          ? 'bg-gradient-to-r from-[#1a1608]/95 via-[#0f1f44]/95 to-[#0b1630]/95 border-amber-400/70'
-          : 'bg-gradient-to-r from-[#0c1d42]/95 via-[#112554]/95 to-[#0b1630]/95 border-blue-400/60'
+          ? 'border-[#BFDBFE] border-l-[#2563EB]'
+          : 'border-[#DDD6FE] border-l-[#8B5CF6]'
       }`}
     >
       <TVPortrait
         employee={employee}
-        sizeClass="w-[68px] h-[88px] 2xl:w-[96px] 2xl:h-[124px]"
-        ringClass={isDept ? 'border-amber-400' : 'border-blue-400'}
+        sizeClass="w-[68px] h-[88px] 2xl:w-[94px] 2xl:h-[120px]"
+        ringClass={isDept ? 'border-[#2563EB]' : 'border-[#8B5CF6]'}
       />
       <div className="min-w-0 flex-1 space-y-1">
-        <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[clamp(10px,0.75vw,15px)] font-black uppercase tracking-wider bg-black/35 border border-white/15">
+        <div
+          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[clamp(10px,0.75vw,15px)] font-extrabold uppercase tracking-wider border ${
+            isDept
+              ? 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]'
+              : 'bg-[#F5F3FF] text-[#6D28D9] border-[#DDD6FE]'
+          }`}
+        >
           {isDept ? (
-            <Crown className="w-3.5 h-3.5 text-amber-400" />
+            <Crown className="w-3.5 h-3.5 text-[#D97706]" />
           ) : (
-            <Shield className="w-3.5 h-3.5 text-blue-400" />
+            <Shield className="w-3.5 h-3.5 text-[#7C3AED]" />
           )}
-          <span className={isDept ? 'text-amber-300' : 'text-blue-300'}>
-            {tierLabel}
-          </span>
+          <span>{tierLabel}</span>
         </div>
 
-        <h4 className="font-black text-white text-[clamp(18px,1.3vw,28px)] leading-tight truncate">
+        <h4 className="font-black text-[#17243B] text-[clamp(18px,1.3vw,28px)] leading-tight truncate">
           {employee.name}
         </h4>
 
-        <p className="text-[clamp(12px,0.9vw,20px)] font-semibold text-slate-300 truncate">
+        <p className="text-[clamp(12px,0.9vw,20px)] font-semibold text-[#475569] truncate">
           {employee.designation_name || employee.roleLabel}
         </p>
       </div>
@@ -116,44 +120,59 @@ function TVTreeMemberCard({
   level: number
   showDesignation: boolean
 }) {
-  const accent =
+  const topStrip =
     level === 0
-      ? 'border-amber-400/70 bg-gradient-to-br from-[#131d3a] to-[#0b1429]'
+      ? 'bg-[#2563EB]'
       : level === 1
-      ? 'border-blue-400/65 bg-gradient-to-br from-[#0f1f45] to-[#0a1530]'
-      : 'border-cyan-500/45 bg-slate-900/90'
+      ? 'bg-[#8B5CF6]'
+      : 'bg-[#14B8A6]'
+
+  const roleColor =
+    level === 0
+      ? 'text-[#1D4ED8]'
+      : level === 1
+      ? 'text-[#6D28D9]'
+      : 'text-[#0F766E]'
+
+  const ringClass =
+    level === 0
+      ? 'border-[#BFDBFE]'
+      : level === 1
+      ? 'border-[#DDD6FE]'
+      : 'border-[#99F6E4]'
 
   if (!employee) {
     return (
-      <div
-        className={`w-[190px] px-3 py-2 rounded-lg border border-dashed border-slate-600 bg-slate-900/60 text-center text-xs text-slate-400 italic`}
-      >
+      <div className="w-[190px] px-3 py-2 rounded-xl border border-dashed border-[#CBD5E1] bg-white text-center text-xs text-[#64748B] italic">
         Vacant Position
       </div>
     )
   }
 
   return (
-    <div
-      className={`w-[210px] 2xl:w-[245px] p-2.5 rounded-xl border ${accent} flex items-center gap-2.5 shadow-lg`}
-    >
-      <TVPortrait
-        employee={employee}
-        sizeClass="w-[46px] h-[60px] 2xl:w-[56px] 2xl:h-[72px]"
-        ringClass={level === 0 ? 'border-amber-400/80' : 'border-blue-400/70'}
-      />
-      <div className="min-w-0 flex-1">
-        <span className="block text-[9.5px] font-extrabold uppercase tracking-wider text-amber-300 truncate">
-          {employee.roleLabel}
-        </span>
-        <p className="font-extrabold text-white text-[13px] 2xl:text-[15px] leading-tight line-clamp-2">
-          {employee.name}
-        </p>
-        {showDesignation && (
-          <p className="text-[11px] 2xl:text-[12px] text-slate-300 truncate mt-0.5">
-            {employee.designation_name || 'Staff Member'}
+    <div className="w-[210px] 2xl:w-[245px] rounded-xl bg-white border border-[#E2E8F0] shadow-[0_3px_12px_rgba(15,23,42,0.06)] overflow-hidden">
+      <div className={`h-1 w-full ${topStrip}`} />
+      <div className="p-2.5 flex items-center gap-2.5">
+        <TVPortrait
+          employee={employee}
+          sizeClass="w-[46px] h-[60px] 2xl:w-[56px] 2xl:h-[72px]"
+          ringClass={ringClass}
+        />
+        <div className="min-w-0 flex-1">
+          <span
+            className={`block text-[9.5px] font-extrabold uppercase tracking-wider truncate ${roleColor}`}
+          >
+            {employee.roleLabel}
+          </span>
+          <p className="font-extrabold text-[#17243B] text-[13px] 2xl:text-[15px] leading-tight line-clamp-2">
+            {employee.name}
           </p>
-        )}
+          {showDesignation && (
+            <p className="text-[11px] 2xl:text-[12px] text-[#475569] font-medium truncate mt-0.5">
+              {employee.designation_name || 'Staff Member'}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -172,18 +191,18 @@ function TVHierarchyBranch({
   return (
     <div className="flex flex-col items-center">
       {isGroup ? (
-        <div className="rounded-xl border border-blue-400/40 bg-[#0b1630]/90 overflow-hidden shadow-xl">
-          <div className="px-4 py-1.5 bg-gradient-to-r from-blue-900/90 via-indigo-900/90 to-slate-900 flex items-center justify-between gap-4 border-b border-blue-500/30">
-            <span className="text-xs font-black uppercase tracking-wider text-white">
+        <div className="rounded-2xl border border-[#CBD5E1] bg-white overflow-hidden shadow-[0_4px_16px_rgba(15,23,42,0.06)]">
+          <div className="px-4 py-1.5 bg-gradient-to-r from-[#EFF6FF] via-[#F5F3FF] to-[#F8FAFC] flex items-center justify-between gap-4 border-b border-[#E2E8F0]">
+            <span className="text-xs font-black uppercase tracking-wider text-[#17243B]">
               {node.displayLabel}
             </span>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-white text-[#1D4ED8] border border-[#BFDBFE]">
               <Users className="w-3 h-3" />
               {node.employees.length}
             </span>
           </div>
           <div
-            className="p-2.5 grid gap-2"
+            className="p-2.5 grid gap-2 bg-[#F8FAFC]/60"
             style={{
               gridTemplateColumns: `repeat(${cols}, minmax(195px, auto))`,
             }}
@@ -208,7 +227,7 @@ function TVHierarchyBranch({
 
       {node.children.length > 0 && (
         <div className="flex flex-col items-center">
-          <div className="w-[2px] h-4 bg-amber-400/70" />
+          <div className="w-[2px] h-4 bg-[#94A3B8]" />
           {node.children.length === 1 ? (
             <TVHierarchyBranch
               node={node.children[0]}
@@ -225,12 +244,12 @@ function TVHierarchyBranch({
                     className="relative flex flex-col items-center px-3 pt-4"
                   >
                     {!isFirst && (
-                      <div className="absolute top-0 left-0 right-1/2 h-[2px] bg-amber-400/70" />
+                      <div className="absolute top-0 left-0 right-1/2 h-[2px] bg-[#94A3B8]" />
                     )}
                     {!isLast && (
-                      <div className="absolute top-0 left-1/2 right-0 h-[2px] bg-amber-400/70" />
+                      <div className="absolute top-0 left-1/2 right-0 h-[2px] bg-[#94A3B8]" />
                     )}
-                    <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[2px] h-4 bg-amber-400/70" />
+                    <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[2px] h-4 bg-[#94A3B8]" />
                     <TVHierarchyBranch
                       node={child}
                       showDesignation={showDesignation}
@@ -283,17 +302,17 @@ export function LeadershipOrganogramScreen({
   }, [organogram])
 
   return (
-    <div className="h-full w-full px-4 lg:px-6 2xl:px-8 py-3 2xl:py-5 flex flex-col gap-3 2xl:gap-4">
+    <div className="h-full w-full px-4 lg:px-6 2xl:px-8 py-3 2xl:py-4 flex flex-col gap-3 2xl:gap-4">
       {/* Screen Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <span className="w-2 h-7 rounded-full bg-amber-400" />
-          <h2 className="font-black uppercase tracking-wider text-white text-[clamp(16px,1.35vw,32px)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 rounded-2xl px-4 py-2.5 bg-gradient-to-r from-[#EEF2FF] via-[#EFF6FF] to-white border border-[#C7D2FE] border-l-4 border-l-[#2563EB] shadow-[0_2px_10px_rgba(37,99,235,0.06)]">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <span className="w-2 h-6 rounded-full bg-gradient-to-b from-[#2563EB] to-[#8B5CF6]" />
+          <h2 className="font-black uppercase tracking-wider text-[#17243B] text-[clamp(16px,1.3vw,30px)]">
             DEPARTMENT LEADERSHIP &amp; ORGANIZATIONAL STRUCTURE
           </h2>
           {organogram?.general.showDepartment &&
             organogram.general.departmentName && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-500/20 text-blue-200 border border-blue-400/40">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-white text-[#1D4ED8] border border-[#BFDBFE]">
                 <Building2 className="w-3.5 h-3.5" />
                 {organogram.general.departmentName}
               </span>
@@ -301,10 +320,16 @@ export function LeadershipOrganogramScreen({
         </div>
 
         {organogram && (
-          <div className="flex items-center gap-3 text-[clamp(11px,0.8vw,17px)] font-bold text-amber-300">
-            <span>Roles: {organogram.totalVisibleRoles}</span>
-            <span>•</span>
-            <span>Active Team: {organogram.totalVisibleEmployees}</span>
+          <div className="flex items-center gap-2.5 px-3 py-1 rounded-full bg-white border border-[#E2E8F0] text-[clamp(11px,0.78vw,16px)] font-extrabold text-[#334155]">
+            <span>
+              Roles:{' '}
+              <span className="text-[#1D4ED8]">{organogram.totalVisibleRoles}</span>
+            </span>
+            <span className="text-[#CBD5E1]">•</span>
+            <span>
+              Active Team:{' '}
+              <span className="text-[#6D28D9]">{organogram.totalVisibleEmployees}</span>
+            </span>
           </div>
         )}
       </div>
@@ -312,13 +337,13 @@ export function LeadershipOrganogramScreen({
       {/* Error / Empty Guard */}
       {payload.organogramError || !organogram ? (
         <div
-          className={`flex-1 rounded-xl ${tokens.panelBg} flex flex-col items-center justify-center gap-3 text-center p-8`}
+          className={`flex-1 ${tokens.cardClass} flex flex-col items-center justify-center gap-3 text-center p-8`}
         >
-          <AlertCircle className="w-10 h-10 text-amber-400" />
-          <p className="text-lg font-bold text-white">
+          <AlertCircle className="w-10 h-10 text-[#D97706]" />
+          <p className="text-lg font-extrabold text-[#17243B]">
             Organogram Currently Unavailable
           </p>
-          <p className="text-sm text-slate-400 max-w-md">
+          <p className="text-sm text-[#475569] max-w-md">
             {payload.organogramError ||
               'No Organogram roles have been configured in System Settings yet.'}
           </p>
@@ -341,7 +366,7 @@ export function LeadershipOrganogramScreen({
                 />
               ) : (
                 <div
-                  className={`rounded-xl ${tokens.panelBg} border-amber-500/40 px-4 py-3 flex items-center justify-center text-slate-400 text-sm italic`}
+                  className={`${tokens.cardClass} border-l-4 border-l-[#2563EB] px-4 py-3 flex items-center justify-center text-[#475569] text-sm italic`}
                 >
                   Department Head role unassigned in Organogram configuration
                 </div>
@@ -359,7 +384,7 @@ export function LeadershipOrganogramScreen({
                 />
               ) : (
                 <div
-                  className={`rounded-xl ${tokens.panelBg} border-blue-500/40 px-4 py-3 flex items-center justify-center text-slate-400 text-sm italic`}
+                  className={`${tokens.cardClass} border-l-4 border-l-[#8B5CF6] px-4 py-3 flex items-center justify-center text-[#475569] text-sm italic`}
                 >
                   Section Head role unassigned in Organogram configuration
                 </div>
@@ -370,10 +395,10 @@ export function LeadershipOrganogramScreen({
           {/* C. Full Auto-Scaled Non-Scrolling Organogram Hierarchy Canvas */}
           <div
             ref={viewportRef}
-            className={`flex-1 min-h-0 rounded-xl ${tokens.panelBg} relative overflow-hidden flex items-center justify-center p-2`}
+            className={`flex-1 min-h-0 ${tokens.cardClass} bg-gradient-to-b from-[#F8FAFC] to-white relative overflow-hidden flex items-center justify-center p-2`}
           >
             {organogram.roots.length === 0 ? (
-              <p className="text-slate-400 text-sm font-semibold">
+              <p className="text-[#475569] text-sm font-semibold">
                 Configure role hierarchy in Administration → System Settings to display the Organogram tree.
               </p>
             ) : (

@@ -124,24 +124,27 @@ export function DisplayHeader({
   )
 
   return (
-    <header className={`relative shrink-0 ${tokens.headerBg}`}>
+    <header className={`relative shrink-0 ${tokens.headerClass}`}>
+      {/* Colorful Top Analogous Strip */}
+      <div className="h-[4px] w-full bg-gradient-to-r from-[#2563EB] via-[#8B5CF6] via-[#06B6D4] to-[#10B981]" />
+
       <div className="px-4 lg:px-6 2xl:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Company Brand & Department */}
+        {/* Left: Official Company Logo, Brand & Department */}
         <div className="flex items-center gap-3 min-w-0">
           <AppLogo context="digital-display" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-              <h1 className="font-black tracking-wide text-white text-[clamp(16px,1.5vw,34px)] leading-tight truncate">
+              <h1 className="font-black tracking-wide text-[#17243B] text-[clamp(16px,1.5vw,34px)] leading-tight truncate">
                 GMS COMPOSITE KNITTING IND. LTD.
               </h1>
-              <span className="px-2.5 py-0.5 rounded-full text-[clamp(10px,0.75vw,16px)] font-extrabold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-400/30 shrink-0">
+              <span className="px-3 py-0.5 rounded-full text-[clamp(10px,0.75vw,16px)] font-extrabold uppercase tracking-wider bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] shrink-0">
                 {title || 'DIGITAL DISPLAY BOARD'}
               </span>
             </div>
-            <p className="text-blue-300 font-bold tracking-wider uppercase text-[clamp(11px,0.9vw,20px)] leading-tight">
+            <p className="text-[#2563EB] font-bold tracking-wider uppercase text-[clamp(11px,0.9vw,20px)] leading-tight">
               MATERIAL CONTROL DEPARTMENT (MCD)
               {activeScreen && (
-                <span className="text-slate-400 font-semibold ml-3">
+                <span className="text-[#64748B] font-semibold ml-3">
                   • {activeScreen.title}
                 </span>
               )}
@@ -149,10 +152,10 @@ export function DisplayHeader({
           </div>
         </div>
 
-        {/* Right: Dhaka Date/Clock, Live/Offline Indicator, Screen Dots & Optional Admin HUD */}
+        {/* Right: Slide Indicators, Connection Badge, Dhaka Clock & Optional Admin Controls */}
         <div className="flex items-center gap-3 lg:gap-5 ml-auto">
           {/* Slide Indicators */}
-          <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950/50 border border-slate-700/60">
+          <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]">
             {screens.map((scr, idx) => {
               const isActive = scr.id === activeScreenId
               return (
@@ -162,10 +165,10 @@ export function DisplayHeader({
                   disabled={!canControl}
                   onClick={() => canControl && onSelectScreen(scr.id)}
                   title={`${scr.shortLabel} (${scr.durationSeconds}s)`}
-                  className={`px-2 py-0.5 rounded text-[11px] 2xl:text-sm font-bold tracking-wide transition-all ${
+                  className={`px-2.5 py-0.5 rounded-lg text-[11px] 2xl:text-sm font-bold tracking-wide transition-all ${
                     isActive
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-xs'
+                      : 'text-[#64748B] hover:text-[#17243B]'
                   } ${canControl ? 'cursor-pointer' : 'cursor-default'}`}
                 >
                   S{idx + 1}
@@ -173,7 +176,7 @@ export function DisplayHeader({
               )
             })}
             {autoRotate && !isPaused && (
-              <span className="ml-1.5 text-[11px] 2xl:text-sm font-mono font-bold text-cyan-300 min-w-[28px] text-right">
+              <span className="ml-1.5 text-[11px] 2xl:text-sm font-mono font-bold text-[#2563EB] min-w-[30px] text-right">
                 {secondsRemaining}s
               </span>
             )}
@@ -182,41 +185,41 @@ export function DisplayHeader({
           {/* Live Connection & Sync Status */}
           <div className="flex flex-col items-end">
             {isOnline ? (
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 font-extrabold text-[clamp(11px,0.8vw,18px)] tracking-wider uppercase">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] font-extrabold text-[clamp(11px,0.8vw,18px)] tracking-wider uppercase">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#10B981] animate-pulse" />
                 <Wifi className="w-3.5 h-3.5" />
                 <span>LIVE</span>
               </div>
             ) : (
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/20 border border-rose-400/50 text-rose-300 font-extrabold text-[clamp(11px,0.8vw,18px)] tracking-wider uppercase">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-400 animate-pulse" />
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] font-extrabold text-[clamp(11px,0.8vw,18px)] tracking-wider uppercase">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#DC2626] animate-pulse" />
                 <WifiOff className="w-3.5 h-3.5" />
                 <span>OFFLINE — LAST CONFIRMED DATA</span>
               </div>
             )}
-            <span className="text-[10px] 2xl:text-xs font-mono text-slate-400 mt-0.5">
+            <span className="text-[10px] 2xl:text-xs font-mono font-semibold text-[#64748B] mt-0.5">
               {isOnline ? 'Last Sync' : 'Confirmed'}: {formatDhakaSyncTime(lastSyncedAt)} BST
             </span>
           </div>
 
           {/* Bangladesh Clock */}
-          <div className="text-right border-l border-slate-700/70 pl-3 lg:pl-4">
-            <div className="font-black text-white font-mono tracking-wider text-[clamp(15px,1.25vw,28px)] leading-none">
+          <div className="text-right border-l border-[#E2E8F0] pl-3 lg:pl-4">
+            <div className="font-black text-[#17243B] font-mono tracking-wider text-[clamp(15px,1.25vw,28px)] leading-none">
               {clock ? clock.timeLabel : '--:--:--'}
             </div>
-            <div className="text-[clamp(10px,0.72vw,15px)] font-bold text-cyan-300 tracking-wider mt-1">
+            <div className="text-[clamp(10px,0.72vw,15px)] font-bold text-[#2563EB] tracking-wider mt-1">
               {clock ? clock.dateLabel : 'ASIA/DHAKA'}
             </div>
           </div>
 
-          {/* Admin-only Subtle Navigation HUD Controls */}
+          {/* Admin-only Navigation Controls */}
           {canControl && (
-            <div className="flex items-center gap-1 bg-slate-950/70 border border-slate-700/70 rounded-lg p-1">
+            <div className="flex items-center gap-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-1">
               <button
                 type="button"
                 onClick={onPrevScreen}
                 title="Previous Screen"
-                className="p-1.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                className="p-1.5 rounded-lg text-[#475569] hover:bg-white hover:text-[#17243B] hover:shadow-2xs transition-colors"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -224,19 +227,19 @@ export function DisplayHeader({
                 type="button"
                 onClick={onTogglePause}
                 title={isPaused ? 'Resume Auto Rotation' : 'Pause Auto Rotation'}
-                className="p-1.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                className="p-1.5 rounded-lg text-[#475569] hover:bg-white hover:text-[#17243B] hover:shadow-2xs transition-colors"
               >
                 {isPaused ? (
-                  <Play className="w-4 h-4 text-emerald-400" />
+                  <Play className="w-4 h-4 text-[#059669]" />
                 ) : (
-                  <Pause className="w-4 h-4 text-amber-400" />
+                  <Pause className="w-4 h-4 text-[#D97706]" />
                 )}
               </button>
               <button
                 type="button"
                 onClick={onNextScreen}
                 title="Next Screen"
-                className="p-1.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                className="p-1.5 rounded-lg text-[#475569] hover:bg-white hover:text-[#17243B] hover:shadow-2xs transition-colors"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -245,17 +248,17 @@ export function DisplayHeader({
                 onClick={onManualRefresh}
                 disabled={isRefreshing}
                 title="Refresh Display Data"
-                className="p-1.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors disabled:opacity-50"
+                className="p-1.5 rounded-lg text-[#475569] hover:bg-white hover:text-[#17243B] hover:shadow-2xs transition-colors disabled:opacity-50"
               >
                 <RefreshCw
-                  className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-cyan-400' : ''}`}
+                  className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[#2563EB]' : ''}`}
                 />
               </button>
               <button
                 type="button"
                 onClick={onToggleFullscreen}
                 title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-                className="p-1.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                className="p-1.5 rounded-lg text-[#475569] hover:bg-white hover:text-[#17243B] hover:shadow-2xs transition-colors"
               >
                 {isFullscreen ? (
                   <Minimize2 className="w-4 h-4" />
@@ -266,19 +269,19 @@ export function DisplayHeader({
               <Link
                 href="/dashboard"
                 title="Return to ERP Dashboard"
-                className="p-1.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                className="p-1.5 rounded-lg text-[#2563EB] hover:bg-white hover:shadow-2xs transition-colors"
               >
-                <LayoutDashboard className="w-4 h-4 text-blue-400" />
+                <LayoutDashboard className="w-4 h-4" />
               </Link>
             </div>
           )}
         </div>
       </div>
 
-      {/* Subtle Rotation Countdown Progress Bar */}
-      <div className="h-[3px] w-full bg-slate-900/90 overflow-hidden">
+      {/* Rotation Countdown Progress Bar */}
+      <div className="h-[3px] w-full bg-[#E2E8F0] overflow-hidden">
         <div
-          className="h-full bg-gradient-to-r from-blue-500 via-cyan-400 to-emerald-400 transition-all duration-1000 ease-linear"
+          className="h-full bg-gradient-to-r from-[#2563EB] via-[#8B5CF6] to-[#10B981] transition-all duration-1000 ease-linear"
           style={{ width: autoRotate && !isPaused ? `${elapsedPct}%` : '100%' }}
         />
       </div>
