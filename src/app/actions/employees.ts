@@ -3,12 +3,16 @@
 import { getAdminClient } from '@/lib/supabase/admin'
 import { requireActiveAccount } from '@/lib/auth'
 import { requirePermission, hasPermission } from '@/lib/permissions'
+import { PERMISSIONS } from '@/lib/permissions/keys'
 import { createToken, revealToken, revokeUserTokens } from '@/lib/tokens'
 import { createAuditLog } from '@/lib/audit'
 import { CreateEmployeeSchema, UpdateEmployeeSchema } from '@/lib/validation/schemas'
+import { PROFILE_PICTURE_BUCKET } from '@/lib/profile-picture/validation'
 import { revalidatePath } from 'next/cache'
 import { randomBytes } from 'crypto'
 import type { ActionResult, TokenRevealResult } from '@/types'
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 /**
  * Creates a new employee with Supabase Auth identity, profile, and initial activation token (§21).
@@ -181,7 +185,7 @@ export async function updateEmployeeAction(
     .eq('id', userId)
     .single()
 
-  if (!targetProfile) {
+  if (!targetProfile || targetProfile.deleted_at) {
     return { success: false, error: 'Employee not found.' }
   }
 
@@ -280,7 +284,7 @@ export async function toggleEmployeeDisabledAction(
     .eq('id', userId)
     .single()
 
-  if (!targetProfile) {
+  if (!targetProfile || targetProfile.deleted_at) {
     return { success: false, error: 'Employee not found.' }
   }
 
@@ -347,7 +351,7 @@ export async function resetCredentialsAction(
     .eq('id', userId)
     .single()
 
-  if (!targetProfile) {
+  if (!targetProfile || targetProfile.deleted_at) {
     return { success: false, error: 'Employee not found.' }
   }
 
@@ -417,6 +421,17 @@ export async function revealTokenAction(
 
   const admin = getAdminClient()
 
+  // Verify target user is active/not soft-deleted
+  const { data: targetProfile } = await admin
+    .from('profiles')
+    .select('id, deleted_at')
+    .eq('id', userId)
+    .maybeSingle()
+
+  if (!targetProfile || targetProfile.deleted_at) {
+    return { success: false, error: 'Employee not found.' }
+  }
+
   // Find active token record
   const { data: tokenRecord } = await admin
     .from('user_access_tokens')
@@ -470,14 +485,14 @@ export async function updateEmployeeFloorsAction(
 
   const admin = getAdminClient()
 
-  // Verify target user exists
+  // Verify target user exists and is not deleted
   const { data: targetProfile, error: targetError } = await admin
     .from('profiles')
-    .select('id, employee_id, name, floor_id, floor_ids')
+    .select('id, employee_id, name, floor_id, floor_ids, deleted_at')
     .eq('id', userId)
     .single()
 
-  if (targetError || !targetProfile) {
+  if (targetError || !targetProfile || targetProfile.deleted_at) {
     return { success: false, error: 'Employee not found.' }
   }
 
@@ -519,5 +534,151 @@ export async function updateEmployeeFloorsAction(
   })
 
   revalidatePath('/administration/employees')
+  return { success: true }
+}
+
+/**
+ * Soft-deletes a non-system employee account while preserving all historical
+ * needle transactions, stock calculations, daily sheets, and audit trail records.
+ * Immediately blocks login, revokes tokens, and cleans up stored avatar media.
+ */
+export async function deleteEmployeeAction(userId: string): Promise<ActionResult> {
+  const actor = await requireActiveAccount()
+  const canDelete =
+    actor.isSiteAdmin ||
+    (await hasPermission(actor.profile.id, PERMISSIONS.ADMIN.USERS.DELETE))
+
+  if (!canDelete) {
+    return {
+      success: false,
+      error: 'Unauthorized: You do not have permission to delete employees.',
+    }
+  }
+
+  if (!UUID_PATTERN.test(userId)) {
+    return { success: false, error: 'Invalid employee identifier.' }
+  }
+
+  if (userId === actor.profile.id) {
+    return { success: false, error: 'You cannot delete your own administrator account.' }
+  }
+
+  const admin = getAdminClient()
+
+  const { data: targetProfile, error: fetchError } = await admin
+    .from('profiles')
+    .select('id, employee_id, name, email, role_id, account_state, avatar_path, deleted_at, roles(id, name, is_system)')
+    .eq('id', userId)
+    .maybeSingle()
+
+  if (fetchError) {
+    if (
+      fetchError.code === '42703' ||
+      fetchError.message?.includes('deleted_at') ||
+      fetchError.message?.includes('avatar_path')
+    ) {
+      return {
+        success: false,
+        error: 'Database schema update required: please run migration 20261125120000_employee_delete_and_avatar.sql first.',
+      }
+    }
+    return { success: false, error: `Failed to verify employee: ${fetchError.message}` }
+  }
+
+  if (!targetProfile || targetProfile.deleted_at) {
+    return { success: false, error: 'Employee not found or already deleted.' }
+  }
+
+  const targetRole = (targetProfile.roles as unknown) as {
+    id?: string
+    name?: string
+    is_system?: boolean
+  } | null
+
+  if (targetRole?.is_system || targetRole?.name === 'Site Admin') {
+    return { success: false, error: 'Protected system accounts cannot be deleted.' }
+  }
+
+  const nowIso = new Date().toISOString()
+
+  const { data: softDeleted, error: updateError } = await admin
+    .from('profiles')
+    .update({
+      deleted_at: nowIso,
+      deleted_by: actor.profile.id,
+      account_state: 'disabled',
+      avatar_path: null,
+      updated_by: actor.profile.id,
+      updated_at: nowIso,
+    })
+    .eq('id', userId)
+    .is('deleted_at', null)
+    .select('id')
+    .maybeSingle()
+
+  if (updateError) {
+    return { success: false, error: `Failed to delete employee: ${updateError.message}` }
+  }
+
+  if (!softDeleted) {
+    return { success: false, error: 'Employee was already deleted.' }
+  }
+
+  // Revoke any active activation/recovery tokens
+  try {
+    await revokeUserTokens(userId)
+  } catch (tokenErr) {
+    console.warn('[deleteEmployeeAction] Token revocation warning:', tokenErr)
+  }
+
+  // Ban Supabase Auth user and invalidate credentials to block future login/refresh
+  try {
+    const tempPassword = randomBytes(24).toString('hex')
+    await admin.auth.admin.updateUserById(userId, {
+      ban_duration: '876000h',
+      password: tempPassword,
+    })
+  } catch (authErr) {
+    console.warn('[deleteEmployeeAction] Auth user ban warning:', authErr)
+  }
+
+  // Remove profile picture object from storage if present
+  if (targetProfile.avatar_path) {
+    try {
+      await admin.storage
+        .from(PROFILE_PICTURE_BUCKET)
+        .remove([targetProfile.avatar_path])
+    } catch (storageErr) {
+      console.warn('[deleteEmployeeAction] Avatar cleanup warning:', storageErr)
+    }
+  }
+
+  await createAuditLog({
+    eventType: 'USER_DELETED',
+    actorUserId: actor.profile.id,
+    targetUserId: userId,
+    entityType: 'profile',
+    entityId: userId,
+    oldData: {
+      employee_id: targetProfile.employee_id,
+      name: targetProfile.name,
+      email: targetProfile.email,
+      role_id: targetProfile.role_id,
+      account_state: targetProfile.account_state,
+    },
+    newData: {
+      deleted_at: nowIso,
+      deleted_by: actor.profile.id,
+      account_state: 'disabled',
+    },
+    metadata: {
+      employee_id: targetProfile.employee_id,
+      deletion_strategy: 'soft_delete',
+      historical_records_preserved: true,
+    },
+  })
+
+  revalidatePath('/administration/employees')
+  revalidatePath(`/administration/employees/${userId}`)
   return { success: true }
 }

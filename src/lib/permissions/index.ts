@@ -10,14 +10,24 @@ import type { PermissionKey } from './keys'
 export const getUserPermissions = cache(async (profileId: string): Promise<string[]> => {
   const supabase = await createClient()
 
-  // First fetch the user's role
-  const { data: profile } = await supabase
+  // First fetch the user's role (excluding soft-deleted profiles)
+  const profileRes = await supabase
     .from('profiles')
-    .select('role_id, roles(id, name, is_system, active)')
+    .select('role_id, deleted_at, roles(id, name, is_system, active)')
     .eq('id', profileId)
     .single()
 
-  if (!profile || !profile.role_id) {
+  let profile = profileRes.data
+  if (profileRes.error && (profileRes.error.code === '42703' || profileRes.error.message?.includes('deleted_at'))) {
+    const fallback = await supabase
+      .from('profiles')
+      .select('role_id, roles(id, name, is_system, active)')
+      .eq('id', profileId)
+      .single()
+    profile = fallback.data as typeof profile
+  }
+
+  if (!profile || (profile as { deleted_at?: string | null }).deleted_at || !profile.role_id) {
     return []
   }
 
@@ -68,11 +78,25 @@ export async function hasPermission(profileId: string, key: PermissionKey | stri
  */
 export const isSiteAdmin = cache(async (profileId: string): Promise<boolean> => {
   const supabase = await createClient()
-  const { data: profile } = await supabase
+  const profileRes = await supabase
     .from('profiles')
-    .select('roles(is_system, name)')
+    .select('deleted_at, roles(is_system, name)')
     .eq('id', profileId)
     .single()
+
+  let profile = profileRes.data
+  if (profileRes.error && (profileRes.error.code === '42703' || profileRes.error.message?.includes('deleted_at'))) {
+    const fallback = await supabase
+      .from('profiles')
+      .select('roles(is_system, name)')
+      .eq('id', profileId)
+      .single()
+    profile = fallback.data as typeof profile
+  }
+
+  if (!profile || (profile as { deleted_at?: string | null }).deleted_at) {
+    return false
+  }
 
   const role = (profile?.roles as unknown) as { is_system: boolean; name: string } | null
   return Boolean(role?.is_system && role?.name === 'Site Admin')

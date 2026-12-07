@@ -4,14 +4,30 @@ import React from 'react'
 import { Settings, Save, AlertCircle, CheckCircle2, ShieldAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { updateSystemSettingsAction } from '@/app/actions/system-settings'
+import { OrganogramSettingsSection } from '@/components/admin/organogram-settings-section'
+import type {
+  OrganogramGeneralSettings,
+  OrganogramRoleNodeConfig,
+  OrganogramRoleOption,
+} from '@/lib/organogram/types'
+import { DEFAULT_ORGANOGRAM_GENERAL_SETTINGS } from '@/lib/organogram/hierarchy'
 import type { SystemSetting } from '@/types'
 
 interface SystemSettingsClientProps {
   initialSettings: SystemSetting[]
   canEdit: boolean
+  organogramGeneral?: OrganogramGeneralSettings
+  organogramHierarchy?: OrganogramRoleNodeConfig[]
+  organogramRoles?: OrganogramRoleOption[]
 }
 
-export function SystemSettingsClient({ initialSettings, canEdit }: SystemSettingsClientProps) {
+export function SystemSettingsClient({
+  initialSettings,
+  canEdit,
+  organogramGeneral,
+  organogramHierarchy,
+  organogramRoles,
+}: SystemSettingsClientProps) {
   const getInitialValue = (key: string, legacyKey: string, defaultValue: string) => {
     const direct = initialSettings.find((item) => item.setting_key === key)
     if (direct?.setting_value) return direct.setting_value
@@ -160,7 +176,7 @@ export function SystemSettingsClient({ initialSettings, canEdit }: SystemSetting
   }
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-4xl space-y-6">
       {/* Page Header */}
       <div>
         <h1 className="text-xl font-bold text-ink tracking-tight flex items-center gap-2.5">
@@ -426,6 +442,14 @@ export function SystemSettingsClient({ initialSettings, canEdit }: SystemSetting
           </div>
         )}
       </form>
+
+      {/* Organogram Settings */}
+      <OrganogramSettingsSection
+        initialGeneral={organogramGeneral ?? DEFAULT_ORGANOGRAM_GENERAL_SETTINGS}
+        initialHierarchy={organogramHierarchy ?? []}
+        roles={organogramRoles ?? []}
+        canEdit={canEdit}
+      />
     </div>
   )
 }

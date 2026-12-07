@@ -1,6 +1,7 @@
 import { requireActiveAccount } from '@/lib/auth'
 import { requirePermission, hasPermission } from '@/lib/permissions'
 import { getSystemSettingsAction } from '@/app/actions/system-settings'
+import { loadOrganogramData } from '@/lib/organogram/server'
 import { SystemSettingsClient } from '@/components/admin/system-settings-client'
 import { Metadata } from 'next'
 
@@ -15,8 +16,19 @@ export default async function SystemSettingsPage() {
   }
 
   const canEdit = user.isSiteAdmin || (await hasPermission(user.profile.id, 'admin.settings.edit'))
-  const res = await getSystemSettingsAction()
+  const [res, organogramData] = await Promise.all([
+    getSystemSettingsAction(),
+    loadOrganogramData({ includeRoles: true }),
+  ])
   const initialSettings = res.success && res.data ? res.data : []
 
-  return <SystemSettingsClient initialSettings={initialSettings} canEdit={canEdit} />
+  return (
+    <SystemSettingsClient
+      initialSettings={initialSettings}
+      canEdit={canEdit}
+      organogramGeneral={organogramData.payload.general}
+      organogramHierarchy={organogramData.payload.hierarchy}
+      organogramRoles={organogramData.roles}
+    />
+  )
 }

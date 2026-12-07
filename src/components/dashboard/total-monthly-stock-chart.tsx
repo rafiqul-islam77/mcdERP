@@ -15,7 +15,14 @@ import {
 } from 'recharts'
 import type { DailyEntryCategory } from '@/types'
 import type { MonthlyClosingStockPoint } from '@/lib/dashboard/dashboard-types'
-import { formatCompactChartNumber } from './chart-formatters'
+import {
+  formatChartAxisTick,
+  formatChartQuantity,
+} from './chart-formatters'
+import {
+  CollidingDataLabel,
+  useChartLabelCollision,
+} from './chart-label-collision'
 
 interface TotalNormalMonthlyStockChartProps {
   trendPoints: MonthlyClosingStockPoint[]
@@ -44,13 +51,13 @@ const CustomTooltip = ({ active, payload, label }: any) => {
               {entry.name}:
             </span>
             <span className="font-mono font-bold text-white">
-              {Number(entry.value).toLocaleString()} PCS
+              {formatChartQuantity(entry.value)} PCS
             </span>
           </div>
         ))}
         <div className="border-t border-slate-700/80 pt-1 flex items-center justify-between font-bold text-cyan-300">
           <span>Normal Combined Total:</span>
-          <span className="font-mono">{Number(total).toLocaleString()} PCS</span>
+          <span className="font-mono">{formatChartQuantity(total)} PCS</span>
         </div>
       </div>
     )
@@ -69,6 +76,7 @@ export function TotalMonthlyStockChart({
   showNew = true,
   height = 290,
 }: TotalNormalMonthlyStockChartProps) {
+  const containerRef = React.useRef<HTMLDivElement>(null)
   const includeRunning = showRunning && authorizedCategories.includes('RUNNING')
   const includeNew = showNew && authorizedCategories.includes('NEW')
 
@@ -85,6 +93,8 @@ export function TotalMonthlyStockChart({
     })
   }, [trendPoints, includeRunning, includeNew])
 
+  useChartLabelCollision(containerRef, [chartData])
+
   const hasData = chartData.some((d) => d.NormalTotal > 0)
 
   if (!hasData) {
@@ -99,11 +109,11 @@ export function TotalMonthlyStockChart({
   }
 
   return (
-    <div style={{ width: '100%', height }}>
+    <div ref={containerRef} style={{ width: '100%', height }}>
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart
           data={chartData}
-          margin={{ top: 22, right: 12, left: -12, bottom: 26 }}
+          margin={{ top: 34, right: 24, left: 4, bottom: 26 }}
         >
           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
           <XAxis
@@ -117,8 +127,9 @@ export function TotalMonthlyStockChart({
             tickLine={false}
           />
           <YAxis
+            width={56}
             tick={{ fontSize: 10, fill: '#64748B' }}
-            tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val)}
+            tickFormatter={formatChartAxisTick}
             axisLine={false}
             tickLine={false}
           />
@@ -159,10 +170,15 @@ export function TotalMonthlyStockChart({
           >
             <LabelList
               dataKey="NormalTotal"
-              position="top"
-              offset={9}
-              formatter={formatCompactChartNumber}
-              style={{ fontSize: '9.5px', fontWeight: 700, fill: '#0E7490' }}
+              content={
+                <CollidingDataLabel
+                  orientation="vertical"
+                  fill="#0E7490"
+                  fontSize={9}
+                  offset={9}
+                  leaderColor="#06B6D4"
+                />
+              }
             />
           </Line>
         </ComposedChart>
@@ -205,7 +221,7 @@ export function TotalMonthlyCombinedSummaryCard({
 
         <div className="my-4">
           <div className="text-3xl font-black text-indigo-700 tracking-tight font-mono">
-            {total.toLocaleString()}
+            {formatChartQuantity(total)}
           </div>
           <span className="text-xs font-bold text-ink-muted">TOTAL NORMAL PCS</span>
         </div>
@@ -221,7 +237,7 @@ export function TotalMonthlyCombinedSummaryCard({
               <span className="w-2.5 h-2.5 rounded-full bg-blue-600" />
               Regular (Running):
             </span>
-            <span className="font-bold text-ink font-mono">{running.toLocaleString()} PCS</span>
+            <span className="font-bold text-ink font-mono">{formatChartQuantity(running)} PCS</span>
           </div>
         )}
         {includeNew && (
@@ -230,7 +246,7 @@ export function TotalMonthlyCombinedSummaryCard({
               <span className="w-2.5 h-2.5 rounded-full bg-purple-600" />
               New Needle:
             </span>
-            <span className="font-bold text-ink font-mono">{newStock.toLocaleString()} PCS</span>
+            <span className="font-bold text-ink font-mono">{formatChartQuantity(newStock)} PCS</span>
           </div>
         )}
       </div>

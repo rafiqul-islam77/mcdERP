@@ -21,8 +21,8 @@ export default async function EmployeeDetailPage({
 
   const admin = getAdminClient()
 
-  // Fetch employee record with relations
-  const { data: employee } = await admin
+  // Fetch active (non-deleted) employee record with relations
+  const empRes = await admin
     .from('profiles')
     .select(`
       *,
@@ -31,9 +31,25 @@ export default async function EmployeeDetailPage({
       floors:floor_id(id, name, code)
     `)
     .eq('id', id)
+    .is('deleted_at', null)
     .single()
 
-  if (!employee) {
+  let employee = empRes.data
+  if (empRes.error && (empRes.error.code === '42703' || empRes.error.message?.includes('deleted_at'))) {
+    const fallback = await admin
+      .from('profiles')
+      .select(`
+        *,
+        designations:designation_id(id, name, code),
+        roles:role_id(id, name, is_system),
+        floors:floor_id(id, name, code)
+      `)
+      .eq('id', id)
+      .single()
+    employee = fallback.data
+  }
+
+  if (!employee || (employee as { deleted_at?: string | null }).deleted_at) {
     notFound()
   }
 
@@ -54,12 +70,14 @@ export default async function EmployeeDetailPage({
     .order('name', { ascending: true })
 
   // Check permissions
-  const [canEdit, canDisable, canResetCredentials, canViewToken] = await Promise.all([
+  const [canEditPerm, canDisable, canResetCredentials, canViewToken] = await Promise.all([
     hasPermission(user.profile.id, 'admin.users.edit'),
     hasPermission(user.profile.id, 'admin.users.disable'),
     hasPermission(user.profile.id, 'admin.users.reset_credentials'),
     hasPermission(user.profile.id, 'admin.users.view_token'),
   ])
+  const canEdit = user.isSiteAdmin || canEditPerm
+  const canManageAvatar = canEdit || user.profile.id === employee.id
 
   return (
     <EmployeeDetailClient
@@ -69,6 +87,7 @@ export default async function EmployeeDetailPage({
       roles={(roles as Role[]) || []}
       initialEditMode={isEditMode && canEdit}
       canEdit={canEdit}
+      canManageAvatar={canManageAvatar}
       canDisable={canDisable}
       canResetCredentials={canResetCredentials}
       canViewToken={canViewToken}

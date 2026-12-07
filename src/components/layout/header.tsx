@@ -5,6 +5,10 @@ import { Menu, Shield } from 'lucide-react'
 import type { CurrentUser } from '@/types'
 import { OnlineStatusBadge } from '@/components/ui/status-badge'
 import { usePresence } from '@/components/presence/presence-provider'
+import {
+  EMPLOYEE_AVATAR_UPDATED_EVENT,
+  buildAvatarUrl,
+} from '@/lib/profile-picture/validation'
 
 export function Header({
   user,
@@ -15,6 +19,33 @@ export function Header({
 }) {
   const { isUserOnline } = usePresence()
   const isOnline = isUserOnline(user.id)
+
+  const [avatarPath, setAvatarPath] = React.useState<string | null>(
+    user.profile.avatar_path ?? null
+  )
+  const [imgLoadFailed, setImgLoadFailed] = React.useState(false)
+
+  React.useEffect(() => {
+    setAvatarPath(user.profile.avatar_path ?? null)
+    setImgLoadFailed(false)
+  }, [user.profile.avatar_path])
+
+  React.useEffect(() => {
+    const handleAvatarUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ userId?: string; avatarPath?: string | null }>).detail
+      if (detail && detail.userId === user.id) {
+        setAvatarPath(detail.avatarPath ?? null)
+        setImgLoadFailed(false)
+      }
+    }
+
+    window.addEventListener(EMPLOYEE_AVATAR_UPDATED_EVENT, handleAvatarUpdated)
+    return () => {
+      window.removeEventListener(EMPLOYEE_AVATAR_UPDATED_EVENT, handleAvatarUpdated)
+    }
+  }, [user.id])
+
+  const avatarSrc = !imgLoadFailed ? buildAvatarUrl(user.id, avatarPath) : null
 
   return (
     <header className="sticky top-0 z-30 h-16 bg-white border-b border-surface-border px-4 lg:px-8 flex items-center justify-between shadow-xs print:hidden">
@@ -72,8 +103,18 @@ export function Header({
 
         {/* User Card */}
         <div className="flex items-center gap-2.5 pl-3 border-l border-surface-border">
-          <div className="w-8 h-8 rounded-full bg-slate-100 border border-surface-border flex items-center justify-center text-ink font-semibold text-xs">
-            {user.profile.name.charAt(0).toUpperCase()}
+          <div className="w-8 h-8 rounded-full bg-slate-100 border border-surface-border flex items-center justify-center text-ink font-semibold text-xs overflow-hidden shrink-0">
+            {avatarSrc ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={avatarSrc}
+                alt={`${user.profile.name} avatar`}
+                onError={() => setImgLoadFailed(true)}
+                className="w-full h-full object-cover select-none"
+              />
+            ) : (
+              user.profile.name.charAt(0).toUpperCase()
+            )}
           </div>
           <div className="hidden md:flex flex-col text-left">
             <span className="text-xs font-semibold text-ink leading-tight flex items-center gap-1.5">

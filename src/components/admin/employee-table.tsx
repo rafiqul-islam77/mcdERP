@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import {
   Search,
   Plus,
@@ -11,6 +12,8 @@ import {
   UserCheck,
   KeyRound,
   Eye,
+  Trash2,
+  AlertTriangle,
 } from 'lucide-react'
 import {
   OnlineStatusBadge,
@@ -20,11 +23,14 @@ import {
 import { TokenReveal } from './token-reveal'
 import { ResetCredentialsModal } from './reset-credentials-modal'
 import { Button } from '@/components/ui/button'
+import { Modal } from '@/components/ui/modal'
 import { Pagination } from '@/components/ui/pagination'
 import {
   toggleEmployeeDisabledAction,
   updateEmployeeFloorsAction,
+  deleteEmployeeAction,
 } from '@/app/actions/employees'
+import { sortEmployeesByEmployeeId } from '@/lib/employees/sort'
 import { usePresence } from '@/components/presence/presence-provider'
 import { useToast } from '@/components/ui/toast'
 import type { EmployeeRow, Floor, Designation, Role } from '@/types'
@@ -56,8 +62,10 @@ export function EmployeeTable({
   floors,
   designations,
   roles,
+  currentUserId,
   canCreate,
   canEdit,
+  canDelete,
   canDisable,
   canResetCredentials,
   canViewToken,
@@ -66,19 +74,24 @@ export function EmployeeTable({
   floors: Floor[]
   designations: Designation[]
   roles: Role[]
+  currentUserId: string
   canCreate: boolean
   canEdit: boolean
+  canDelete: boolean
   canDisable: boolean
   canResetCredentials: boolean
   canViewToken: boolean
 }) {
+  const router = useRouter()
   const { toast } = useToast()
   const { isUserOnline } = usePresence()
 
   // State
-  const [employeesList, setEmployeesList] = React.useState<EmployeeRow[]>(initialEmployees)
+  const [employeesList, setEmployeesList] = React.useState<EmployeeRow[]>(() =>
+    sortEmployeesByEmployeeId(initialEmployees)
+  )
   React.useEffect(() => {
-    setEmployeesList(initialEmployees)
+    setEmployeesList(sortEmployeesByEmployeeId(initialEmployees))
   }, [initialEmployees])
 
   const activeFloors = React.useMemo(
@@ -104,8 +117,10 @@ export function EmployeeTable({
   const [currentPage, setCurrentPage] = React.useState(1)
   const pageSize = 15
 
-  // Reset Credentials Modal State
+  // Reset Credentials & Delete Confirmation Modal State
   const [resetModalEmployee, setResetModalEmployee] = React.useState<EmployeeRow | null>(null)
+  const [deleteModalEmployee, setDeleteModalEmployee] = React.useState<EmployeeRow | null>(null)
+  const [isDeleting, setIsDeleting] = React.useState(false)
   const [actionMenuOpenId, setActionMenuOpenId] = React.useState<string | null>(null)
 
   // Handle inline automatic floor toggle
@@ -146,59 +161,80 @@ export function EmployeeTable({
     }
   }
 
-  // Filter employees
-  const filtered = employeesList.filter((emp) => {
-    // 1. Search (ID, name, email)
-    if (search.trim()) {
-      const q = search.toLowerCase().trim()
-      const matchesId = emp.employee_id.toLowerCase().includes(q)
-      const matchesName = emp.name.toLowerCase().includes(q)
-      const matchesEmail = emp.email.toLowerCase().includes(q)
-      if (!matchesId && !matchesName && !matchesEmail) return false
-    }
+  // Filter and sort employees ascending by Employee ID prior to pagination
+  const filtered = React.useMemo(() => {
+    const matched = employeesList.filter((emp) => {
+      // 1. Search (ID, name, email)
+      if (search.trim()) {
+        const q = search.toLowerCase().trim()
+        const matchesId = emp.employee_id.toLowerCase().includes(q)
+        const matchesName = emp.name.toLowerCase().includes(q)
+        const matchesEmail = emp.email.toLowerCase().includes(q)
+        if (!matchesId && !matchesName && !matchesEmail) return false
+      }
 
-    // 2. Floor filter (supports single or multi-floor employees)
-    if (selectedFloor !== 'ALL') {
-      if (emp.floor_ids && emp.floor_ids.length > 0) {
-        const matchingFloor = floors.find((f) => f.name === selectedFloor)
-        if (!matchingFloor || !emp.floor_ids.includes(matchingFloor.id)) {
-          // If employee is assigned to 'All Floors', they match any floor filter
-          const isAllFloors = emp.floor === 'All Floors'
-          if (!isAllFloors) return false
+      // 2. Floor filter (supports single or multi-floor employees)
+      if (selectedFloor !== 'ALL') {
+        if (emp.floor_ids && emp.floor_ids.length > 0) {
+          const matchingFloor = floors.find((f) => f.name === selectedFloor)
+          if (!matchingFloor || !emp.floor_ids.includes(matchingFloor.id)) {
+            // If employee is assigned to 'All Floors', they match any floor filter
+            const isAllFloors = emp.floor === 'All Floors'
+            if (!isAllFloors) return false
+          }
+        } else if (emp.floor !== selectedFloor && emp.floor !== 'All Floors') {
+          return false
         }
-      } else if (emp.floor !== selectedFloor && emp.floor !== 'All Floors') {
+      }
+
+      // 3. Designation filter
+      if (selectedDesignation !== 'ALL' && emp.designation !== selectedDesignation) {
         return false
       }
-    }
 
-    // 3. Designation filter
-    if (selectedDesignation !== 'ALL' && emp.designation !== selectedDesignation) {
-      return false
-    }
+      // 4. Role filter
+      if (selectedRole !== 'ALL' && emp.role !== selectedRole) {
+        return false
+      }
 
-    // 4. Role filter
-    if (selectedRole !== 'ALL' && emp.role !== selectedRole) {
-      return false
-    }
+      // 5. Account state filter
+      if (selectedAccountState !== 'ALL' && emp.account_state !== selectedAccountState) {
+        return false
+      }
 
-    // 5. Account state filter
-    if (selectedAccountState !== 'ALL' && emp.account_state !== selectedAccountState) {
-      return false
-    }
+      // 6. Online Status filter (Live vs Offline)
+      if (selectedStatus !== 'ALL') {
+        const isOnline = isUserOnline(emp.id)
+        if (selectedStatus === 'LIVE' && !isOnline) return false
+        if (selectedStatus === 'OFFLINE' && isOnline) return false
+      }
 
-    // 6. Online Status filter (Live vs Offline)
-    if (selectedStatus !== 'ALL') {
-      const isOnline = isUserOnline(emp.id)
-      if (selectedStatus === 'LIVE' && !isOnline) return false
-      if (selectedStatus === 'OFFLINE' && isOnline) return false
-    }
+      return true
+    })
 
-    return true
-  })
+    return sortEmployeesByEmployeeId(matched)
+  }, [
+    employeesList,
+    search,
+    selectedFloor,
+    floors,
+    selectedDesignation,
+    selectedRole,
+    selectedAccountState,
+    selectedStatus,
+    isUserOnline,
+  ])
 
   // Pagination
   const totalPages = Math.ceil(filtered.length / pageSize)
-  const paginated = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize)
+  const effectivePage = totalPages > 0 ? Math.min(currentPage, totalPages) : 1
+  const paginated = filtered.slice((effectivePage - 1) * pageSize, effectivePage * pageSize)
+
+  React.useEffect(() => {
+    if (totalPages > 0 && currentPage > totalPages) {
+      setCurrentPage(totalPages)
+    }
+  }, [currentPage, totalPages])
 
   // Toggle enable/disable
   const handleToggleDisable = async (employee: EmployeeRow) => {
@@ -215,6 +251,29 @@ export function EmployeeTable({
       toast(isCurrentlyDisabled ? 'Employee re-enabled' : 'Employee account disabled', 'success')
     } else {
       toast(res.error || 'Action failed', 'error')
+    }
+  }
+
+  // Confirm employee deletion
+  const handleConfirmDelete = async () => {
+    if (!deleteModalEmployee || isDeleting) return
+    const target = deleteModalEmployee
+    setIsDeleting(true)
+
+    try {
+      const res = await deleteEmployeeAction(target.id)
+      if (res.success) {
+        setEmployeesList((prev) => prev.filter((e) => e.id !== target.id))
+        setDeleteModalEmployee(null)
+        toast(`Employee ${target.employee_id} (${target.name}) deleted.`, 'success')
+        router.refresh()
+      } else {
+        toast(res.error || 'Failed to delete employee.', 'error')
+      }
+    } catch {
+      toast('Failed to delete employee.', 'error')
+    } finally {
+      setIsDeleting(false)
     }
   }
 
@@ -453,7 +512,7 @@ export function EmployeeTable({
                                   )}
                                 </div>
 
-                                {(canDisable || canResetCredentials) && (
+                                {(canDisable || canResetCredentials || canDelete) && (
                                   <div className="py-1">
                                     {canResetCredentials && (
                                       <button
@@ -492,6 +551,38 @@ export function EmployeeTable({
                                         )}
                                       </button>
                                     )}
+
+                                    {canDelete && (() => {
+                                      const isSelf = emp.id === currentUserId
+                                      const isProtectedSystem = emp.role_is_system
+                                      const isDeleteBlocked = isSelf || isProtectedSystem
+                                      const blockedReason = isSelf
+                                        ? 'You cannot delete your own account'
+                                        : isProtectedSystem
+                                        ? 'Protected system account cannot be deleted'
+                                        : 'Delete Employee'
+
+                                      return (
+                                        <button
+                                          type="button"
+                                          disabled={isDeleteBlocked}
+                                          title={blockedReason}
+                                          onClick={() => {
+                                            if (isDeleteBlocked) return
+                                            setActionMenuOpenId(null)
+                                            setDeleteModalEmployee(emp)
+                                          }}
+                                          className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors ${
+                                            isDeleteBlocked
+                                              ? 'text-ink-light cursor-not-allowed opacity-60'
+                                              : 'text-danger hover:bg-danger/10'
+                                          }`}
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Delete Employee</span>
+                                        </button>
+                                      )
+                                    })()}
                                   </div>
                                 )}
                               </div>
@@ -612,7 +703,7 @@ export function EmployeeTable({
         {/* Pagination bar */}
         <div className="p-3 border-t border-surface-border">
           <Pagination
-            currentPage={currentPage}
+            currentPage={effectivePage}
             totalPages={totalPages}
             totalItems={filtered.length}
             itemsPerPage={pageSize}
@@ -627,6 +718,56 @@ export function EmployeeTable({
         employee={resetModalEmployee}
         onClose={() => setResetModalEmployee(null)}
       />
+
+      {/* Delete Employee Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(deleteModalEmployee)}
+        onClose={() => !isDeleting && setDeleteModalEmployee(null)}
+        title="Delete Employee"
+        maxWidth="md"
+      >
+        {deleteModalEmployee && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-erp bg-danger/10 border border-danger/20 flex items-start gap-3 text-xs">
+              <AlertTriangle className="w-5 h-5 text-danger shrink-0 mt-0.5" />
+              <div className="space-y-1.5">
+                <p className="font-semibold text-ink text-sm">
+                  Confirm deletion of {deleteModalEmployee.name}?
+                </p>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-ink-muted">Employee ID:</span>
+                  <span className="font-mono font-bold text-ink px-2 py-0.5 rounded bg-white border border-surface-border">
+                    {deleteModalEmployee.employee_id}
+                  </span>
+                </div>
+                <p className="text-ink-muted leading-relaxed">
+                  This employee will be removed from the active roster and immediately blocked from signing in. Historical needle transactions, stock calculations, reports, and audit records will remain preserved.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setDeleteModalEmployee(null)}
+                disabled={isDeleting}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                onClick={handleConfirmDelete}
+                loading={isDeleting}
+                loadingText="Deleting..."
+              >
+                Delete Employee
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }

@@ -13,6 +13,14 @@ import {
 } from 'recharts'
 import { AlertTriangle, Clock, Search, ShieldCheck, Flame } from 'lucide-react'
 import type { DashboardGroupKey, NonMovingNeedleItem } from '@/lib/dashboard/dashboard-types'
+import {
+  formatChartAxisTick,
+  formatChartQuantity,
+} from './chart-formatters'
+import {
+  CollidingDataLabel,
+  useChartLabelCollision,
+} from './chart-label-collision'
 
 interface NonMovingNeedleSectionProps {
   items: NonMovingNeedleItem[]
@@ -143,6 +151,8 @@ export function NonMovingNeedleSection({
   const paginatedItems = filteredItems.slice((page - 1) * pageSize, page * pageSize)
 
   const barColor = group === 'NORMAL' ? '#2563EB' : '#F59E0B'
+  const barContainerRef = React.useRef<HTMLDivElement>(null)
+  useChartLabelCollision(barContainerRef, [chartData, group])
 
   return (
     <div className="space-y-4">
@@ -154,7 +164,7 @@ export function NonMovingNeedleSection({
               {group === 'NORMAL' ? 'Normal Non-Moving Items' : 'Idle Non-Moving Items'}
             </span>
             <div className="text-xl font-black text-rose-900 font-mono mt-0.5">
-              {totalItems.toLocaleString()}{' '}
+              {formatChartQuantity(totalItems)}{' '}
               <span className="text-xs font-semibold text-rose-700">ITEMS</span>
             </div>
           </div>
@@ -169,7 +179,7 @@ export function NonMovingNeedleSection({
               Tied-Up Non-Moving Stock
             </span>
             <div className="text-xl font-black text-amber-900 font-mono mt-0.5">
-              {totalStock.toLocaleString()}{' '}
+              {formatChartQuantity(totalStock)}{' '}
               <span className="text-xs font-semibold text-amber-700">PCS</span>
             </div>
           </div>
@@ -207,18 +217,19 @@ export function NonMovingNeedleSection({
             </span>
           </div>
 
-          <div style={{ width: '100%', height: Math.max(220, chartData.length * 28 + 20) }}>
+          <div ref={barContainerRef} style={{ width: '100%', height: Math.max(220, chartData.length * 28 + 20) }}>
             {chartData.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={chartData}
                   layout="vertical"
-                  margin={{ top: 5, right: 32, left: 6, bottom: 5 }}
+                  margin={{ top: 5, right: 44, left: 6, bottom: 5 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#E2E8F0" />
                   <XAxis
                     type="number"
                     tick={{ fontSize: 10, fill: '#64748B' }}
+                    tickFormatter={formatChartAxisTick}
                     allowDecimals={false}
                     axisLine={false}
                     tickLine={false}
@@ -244,8 +255,15 @@ export function NonMovingNeedleSection({
                   <Bar dataKey="count" fill={barColor} radius={[0, 5, 5, 0]} maxBarSize={18}>
                     <LabelList
                       dataKey="count"
-                      position="right"
-                      style={{ fontSize: '10px', fontWeight: 700, fill: '#1E293B' }}
+                      content={
+                        <CollidingDataLabel
+                          orientation="horizontal"
+                          fill="#1E293B"
+                          fontSize={10}
+                          offset={6}
+                          leaderColor={barColor}
+                        />
+                      }
                     />
                   </Bar>
                 </BarChart>
@@ -309,7 +327,7 @@ export function NonMovingNeedleSection({
                         {r.b120_plus}
                       </td>
                       <td className="text-right px-1.5 py-1 font-mono font-bold text-ink">
-                        {r.stock.toLocaleString()}
+                        {formatChartQuantity(r.stock)}
                       </td>
                     </tr>
                   ))}
@@ -408,7 +426,7 @@ export function NonMovingNeedleSection({
                         </span>
                       </td>
                       <td className="py-2 px-2.5 text-right font-bold font-mono text-ink">
-                        {item.currentStock.toLocaleString()} PCS
+                        {formatChartQuantity(item.currentStock)} PCS
                       </td>
                       <td className="py-2 px-2.5 text-center font-mono text-slate-500">
                         {item.lastMovementDate || 'No Recorded Tx'}
