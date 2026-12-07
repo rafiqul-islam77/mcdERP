@@ -4,11 +4,11 @@ import {
   Layers,
   MapPin,
   RefreshCw,
-  LayoutDashboard,
   Clock,
   PackageCheck,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { AppLogo } from '@/components/common/AppLogo'
 import type { DailyEntryCategory, Floor } from '@/types'
 import type {
   DashboardFilters,
@@ -104,15 +104,7 @@ export function DashboardFiltersBar({
       {/* Top Banner + Segmented Group Switcher */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-surface-border/80">
         <div className="flex items-center gap-3">
-          <div
-            className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
-              activeGroup === 'NORMAL'
-                ? 'bg-blue-50 text-blue-600 border-blue-200'
-                : 'bg-amber-50 text-amber-600 border-amber-200'
-            }`}
-          >
-            <LayoutDashboard className="w-5 h-5" />
-          </div>
+          <AppLogo context="dashboard" />
           <div>
             <h1 className="text-base sm:text-lg font-black text-ink uppercase tracking-tight flex items-center gap-2">
               <span>GMS MCD ERP DASHBOARD</span>

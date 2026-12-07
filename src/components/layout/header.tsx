@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { Menu, Shield } from 'lucide-react'
+import { AppLogo } from '@/components/common/AppLogo'
 import type { CurrentUser } from '@/types'
 import { OnlineStatusBadge } from '@/components/ui/status-badge'
 import { usePresence } from '@/components/presence/presence-provider'
@@ -59,6 +60,12 @@ export function Header({
         >
           <Menu className="w-5 h-5" />
         </button>
+
+        {/* Mobile / Header Official Brand Logo */}
+        <div className="flex items-center gap-2 lg:hidden">
+          <AppLogo context="header" />
+          <span className="text-xs font-bold text-ink tracking-tight sm:hidden">GMS MCD ERP</span>
+        </div>
 
         {/* System Location / Badge */}
         <div className="hidden sm:flex items-center gap-2 text-xs text-ink-muted font-medium">

@@ -5,6 +5,9 @@ import { Settings, Save, AlertCircle, CheckCircle2, ShieldAlert } from 'lucide-r
 import { Button } from '@/components/ui/button'
 import { updateSystemSettingsAction } from '@/app/actions/system-settings'
 import { OrganogramSettingsSection } from '@/components/admin/organogram-settings-section'
+import { DigitalDisplaySettingsSection } from '@/components/admin/digital-display-settings-section'
+import { DEFAULT_DIGITAL_DISPLAY_SETTINGS } from '@/lib/digital-display/display-settings'
+import type { DigitalDisplaySettings } from '@/lib/digital-display/display-types'
 import type {
   OrganogramGeneralSettings,
   OrganogramRoleNodeConfig,
@@ -19,6 +22,7 @@ interface SystemSettingsClientProps {
   organogramGeneral?: OrganogramGeneralSettings
   organogramHierarchy?: OrganogramRoleNodeConfig[]
   organogramRoles?: OrganogramRoleOption[]
+  digitalDisplaySettings?: DigitalDisplaySettings
 }
 
 export function SystemSettingsClient({
@@ -27,6 +31,7 @@ export function SystemSettingsClient({
   organogramGeneral,
   organogramHierarchy,
   organogramRoles,
+  digitalDisplaySettings,
 }: SystemSettingsClientProps) {
   const getInitialValue = (key: string, legacyKey: string, defaultValue: string) => {
     const direct = initialSettings.find((item) => item.setting_key === key)
@@ -448,6 +453,12 @@ export function SystemSettingsClient({
         initialGeneral={organogramGeneral ?? DEFAULT_ORGANOGRAM_GENERAL_SETTINGS}
         initialHierarchy={organogramHierarchy ?? []}
         roles={organogramRoles ?? []}
+        canEdit={canEdit}
+      />
+
+      {/* Digital Display Board Settings */}
+      <DigitalDisplaySettingsSection
+        initialSettings={digitalDisplaySettings ?? DEFAULT_DIGITAL_DISPLAY_SETTINGS}
         canEdit={canEdit}
       />
     </div>

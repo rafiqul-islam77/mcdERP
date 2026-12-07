@@ -184,12 +184,12 @@ function createEmptyDashboardData(
  * 4. Computes 12-month closing stock & monthly movement trends from one batch preload.
  * 5. Strictly separates Normal Needle (RUNNING + NEW) from Idle Needle (IDLE only).
  */
-export async function getDashboardData(
+export async function getDashboardDataWithReports(
   filters: DashboardFilters,
   actor: CurrentUser,
   allAuthorizedFloors: Floor[],
   authorizedCategories: DailyEntryCategory[]
-): Promise<DashboardData> {
+): Promise<{ dashboard: DashboardData; dailyReports: DailyReportData[] }> {
   const admin = getAdminClient()
   const monthStr = `${filters.year}-${String(filters.month).padStart(2, '0')}`
   const facilityKpis = await getDashboardFacilitySettings()
@@ -206,14 +206,17 @@ export async function getDashboardData(
   const targetCategories: DailyEntryCategory[] = [...authorizedCategories]
 
   if (targetFloorIds.length === 0 || targetCategories.length === 0) {
-    return createEmptyDashboardData(
-      filters,
-      authorizedFloorIds,
-      authorizedCategories,
-      allAuthorizedFloors,
-      monthStr,
-      facilityKpis
-    )
+    return {
+      dashboard: createEmptyDashboardData(
+        filters,
+        authorizedFloorIds,
+        authorizedCategories,
+        allAuthorizedFloors,
+        monthStr,
+        facilityKpis
+      ),
+      dailyReports: [],
+    }
   }
 
   // 3. Load authoritative Daily Report Data for selected date
@@ -479,43 +482,61 @@ export async function getDashboardData(
   })
 
   return {
-    filters,
-    facilityKpis,
-    normal: {
-      kpis: normalKpis,
-      dailyActivity: {
-        RUNNING: dailyRunning,
-        NEW: dailyNew,
-        combined: dailyNormalCombined,
+    dashboard: {
+      filters,
+      facilityKpis,
+      normal: {
+        kpis: normalKpis,
+        dailyActivity: {
+          RUNNING: dailyRunning,
+          NEW: dailyNew,
+          combined: dailyNormalCombined,
+        },
+        monthlyActivity: {
+          RUNNING: monthlyRunning,
+          NEW: monthlyNew,
+          combined: monthlyNormalCombined,
+        },
+        floorStock: {
+          RUNNING: stockRunning,
+          NEW: stockNew,
+          combined: stockNormalCombined,
+        },
+        stockDistribution: normalStockDistribution,
+        nonMovingItems: normalNonMoving.nonMovingItems,
+        nonMovingByFloor: normalNonMoving.nonMovingByFloor,
       },
-      monthlyActivity: {
-        RUNNING: monthlyRunning,
-        NEW: monthlyNew,
-        combined: monthlyNormalCombined,
+      idle: {
+        kpis: idleKpis,
+        dailyActivity: dailyIdle,
+        monthlyActivity: monthlyIdle,
+        floorStock: stockIdle,
+        stockDistributionByFloor: idleStockDistributionByFloor,
+        nonMovingItems: idleNonMoving.nonMovingItems,
+        nonMovingByFloor: idleNonMoving.nonMovingByFloor,
       },
-      floorStock: {
-        RUNNING: stockRunning,
-        NEW: stockNew,
-        combined: stockNormalCombined,
-      },
-      stockDistribution: normalStockDistribution,
-      nonMovingItems: normalNonMoving.nonMovingItems,
-      nonMovingByFloor: normalNonMoving.nonMovingByFloor,
+      monthlyStockTrend: monthTrendPoints,
+      authorizedFloorIds,
+      authorizedCategories,
+      allAuthorizedFloors,
+      asOfDate: filters.date,
+      asOfMonth: monthStr,
     },
-    idle: {
-      kpis: idleKpis,
-      dailyActivity: dailyIdle,
-      monthlyActivity: monthlyIdle,
-      floorStock: stockIdle,
-      stockDistributionByFloor: idleStockDistributionByFloor,
-      nonMovingItems: idleNonMoving.nonMovingItems,
-      nonMovingByFloor: idleNonMoving.nonMovingByFloor,
-    },
-    monthlyStockTrend: monthTrendPoints,
-    authorizedFloorIds,
-    authorizedCategories,
-    allAuthorizedFloors,
-    asOfDate: filters.date,
-    asOfMonth: monthStr,
+    dailyReports,
   }
+}
+
+export async function getDashboardData(
+  filters: DashboardFilters,
+  actor: CurrentUser,
+  allAuthorizedFloors: Floor[],
+  authorizedCategories: DailyEntryCategory[]
+): Promise<DashboardData> {
+  const { dashboard } = await getDashboardDataWithReports(
+    filters,
+    actor,
+    allAuthorizedFloors,
+    authorizedCategories
+  )
+  return dashboard
 }

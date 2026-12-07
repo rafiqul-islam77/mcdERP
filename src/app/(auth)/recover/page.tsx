@@ -7,6 +7,7 @@ import { CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react'
 import { verifyRecoveryTokenAction, completeRecoveryAction } from '@/app/actions/auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { AppLogo } from '@/components/common/AppLogo'
 
 export default function RecoverPage() {
   const router = useRouter()
@@ -63,9 +64,7 @@ export default function RecoverPage() {
     <div className="w-full max-w-md mx-auto">
       {/* Brand Header */}
       <div className="text-center mb-8">
-        <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-brand to-indigo-600 flex items-center justify-center text-white font-black text-2xl mx-auto shadow-lg shadow-brand/25 mb-4">
-          G
-        </div>
+        <AppLogo context="login" className="mb-4" />
         <h1 className="text-2xl font-bold text-ink tracking-tight">Account Recovery</h1>
         <p className="text-xs font-semibold text-ink-muted uppercase tracking-wider mt-1">
           GMS MCD Warehouse ERP

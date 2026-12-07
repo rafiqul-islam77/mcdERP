@@ -6,6 +6,9 @@ export const PERMISSIONS = {
   DASHBOARD: {
     VIEW: 'dashboard.view',
   },
+  DIGITAL_DISPLAY: {
+    VIEW: 'digital_display.view',
+  },
   ORGANOGRAM: {
     VIEW: 'organogram.view',
   },
