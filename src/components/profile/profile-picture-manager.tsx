@@ -15,12 +15,21 @@ import {
 import { Button } from '@/components/ui/button'
 import { Modal } from '@/components/ui/modal'
 import { useToast } from '@/components/ui/toast'
+import { getSupabaseBrowserClient } from '@/lib/supabase/client'
 import {
   EMPLOYEE_AVATAR_UPDATED_EVENT,
   MAX_PROFILE_PICTURE_BYTES,
+  MAX_PROFILE_PICTURE_LABEL,
+  MAX_THUMBNAIL_BYTES,
   PASSPORT_ASPECT_HEIGHT,
+  PASSPORT_ASPECT_RATIO,
   PASSPORT_ASPECT_WIDTH,
+  PROFILE_PICTURE_BUCKET,
+  TARGET_THUMBNAIL_MAX_BYTES,
+  THUMBNAIL_HEIGHT,
+  THUMBNAIL_WIDTH,
   buildAvatarUrl,
+  computePortraitCropBoxes,
   validateAvatarFileMetadata,
 } from '@/lib/profile-picture/validation'
 
@@ -28,37 +37,94 @@ export { buildAvatarUrl }
 
 const CROP_FRAME_WIDTH = 245 // 35 * 7
 const CROP_FRAME_HEIGHT = 315 // 45 * 7
-const EXPORT_WIDTH = 525 // 35 * 15 (7:9 exact passport portrait)
-const EXPORT_HEIGHT = 675 // 45 * 15
+const MAX_SAFE_CANVAS_PIXELS = 16_000_000
 
 interface LoadedCropImage {
   src: string
   element: HTMLImageElement
+  originalFile: File
   naturalWidth: number
   naturalHeight: number
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp'
   originalName: string
 }
 
-function clampOffset(
-  offset: number,
-  drawnSize: number,
-  frameSize: number
-): number {
-  const maxOffset = Math.max(0, (drawnSize - frameSize) / 2)
-  return Math.max(-maxOffset, Math.min(maxOffset, offset))
+function encodeCanvasBlob(
+  canvas: HTMLCanvasElement,
+  mime: string,
+  quality?: number
+): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob(resolve, mime, quality))
+}
+
+async function generateThumbnailBlobFromRect(params: {
+  source: HTMLImageElement
+  sx: number
+  sy: number
+  size: number
+}): Promise<{ blob: Blob; mime: 'image/webp' | 'image/jpeg' | 'image/png' }> {
+  const { source, sx, sy, size } = params
+  const canvas = document.createElement('canvas')
+  canvas.width = THUMBNAIL_WIDTH
+  canvas.height = THUMBNAIL_HEIGHT
+
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('Unable to initialize thumbnail canvas.')
+  }
+
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(source, sx, sy, size, size, 0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
+
+  // Prefer WebP aiming cleanly at 10-30 KB target, strictly capped <= 50 KB
+  for (const quality of [0.9, 0.84, 0.76, 0.68, 0.58, 0.46]) {
+    const candidate = await encodeCanvasBlob(canvas, 'image/webp', quality)
+    if (candidate && candidate.type === 'image/webp' && candidate.size > 0) {
+      if (candidate.size <= TARGET_THUMBNAIL_MAX_BYTES) {
+        return { blob: candidate, mime: 'image/webp' }
+      }
+      if (candidate.size <= MAX_THUMBNAIL_BYTES && quality === 0.46) {
+        return { blob: candidate, mime: 'image/webp' }
+      }
+    }
+  }
+
+  const finalWebp = await encodeCanvasBlob(canvas, 'image/webp', 0.4)
+  if (
+    finalWebp &&
+    finalWebp.type === 'image/webp' &&
+    finalWebp.size > 0 &&
+    finalWebp.size <= MAX_THUMBNAIL_BYTES
+  ) {
+    return { blob: finalWebp, mime: 'image/webp' }
+  }
+
+  // Defensive fallback only if browser lacks WebP canvas export
+  for (const quality of [0.84, 0.72, 0.6, 0.48]) {
+    const jpeg = await encodeCanvasBlob(canvas, 'image/jpeg', quality)
+    if (jpeg && jpeg.size > 0 && jpeg.size <= MAX_THUMBNAIL_BYTES) {
+      return { blob: jpeg, mime: 'image/jpeg' }
+    }
+  }
+
+  throw new Error('Failed to generate optimized header thumbnail within 50 KB limit.')
 }
 
 export function ProfilePictureManager({
   userId,
   employeeName,
   initialAvatarPath,
+  initialThumbnailPath = null,
   canManage,
   details,
 }: {
   userId: string
   employeeName: string
   initialAvatarPath: string | null
+  initialThumbnailPath?: string | null
   canManage: boolean
   details?: React.ReactNode
 }) {
@@ -67,6 +133,7 @@ export function ProfilePictureManager({
 
   const fileInputRef = React.useRef<HTMLInputElement | null>(null)
   const previewCanvasRef = React.useRef<HTMLCanvasElement | null>(null)
+  const backfillAttemptedRef = React.useRef<string | null>(null)
   const dragStartRef = React.useRef<{
     pointerId: number
     startX: number
@@ -76,12 +143,14 @@ export function ProfilePictureManager({
   } | null>(null)
 
   const [avatarPath, setAvatarPath] = React.useState<string | null>(initialAvatarPath)
+  const [thumbnailPath, setThumbnailPath] = React.useState<string | null>(initialThumbnailPath)
   const [imgLoadFailed, setImgLoadFailed] = React.useState(false)
 
   React.useEffect(() => {
     setAvatarPath(initialAvatarPath)
+    setThumbnailPath(initialThumbnailPath)
     setImgLoadFailed(false)
-  }, [initialAvatarPath])
+  }, [initialAvatarPath, initialThumbnailPath])
 
   // Upload & Crop modal state
   const [cropModalOpen, setCropModalOpen] = React.useState(false)
@@ -118,19 +187,21 @@ export function ProfilePictureManager({
 
   const computeLayout = React.useCallback(
     (img: LoadedCropImage, currentZoom: number, currentOffset: { x: number; y: number }) => {
-      const baseScale = Math.max(
-        CROP_FRAME_WIDTH / img.naturalWidth,
-        CROP_FRAME_HEIGHT / img.naturalHeight
-      )
-      const scale = baseScale * currentZoom
-      const drawWidth = img.naturalWidth * scale
-      const drawHeight = img.naturalHeight * scale
-      const clampedX = clampOffset(currentOffset.x, drawWidth, CROP_FRAME_WIDTH)
-      const clampedY = clampOffset(currentOffset.y, drawHeight, CROP_FRAME_HEIGHT)
-      const left = (CROP_FRAME_WIDTH - drawWidth) / 2 + clampedX
-      const top = (CROP_FRAME_HEIGHT - drawHeight) / 2 + clampedY
+      const boxes = computePortraitCropBoxes({
+        naturalWidth: img.naturalWidth,
+        naturalHeight: img.naturalHeight,
+        cropFrameWidth: CROP_FRAME_WIDTH,
+        cropFrameHeight: CROP_FRAME_HEIGHT,
+        zoom: currentZoom,
+        offsetX: currentOffset.x,
+        offsetY: currentOffset.y,
+      })
 
-      return { scale, drawWidth, drawHeight, clampedX, clampedY, left, top }
+      return {
+        ...boxes,
+        left: boxes.frameLeft,
+        top: boxes.frameTop,
+      }
     },
     []
   )
@@ -194,6 +265,7 @@ export function ProfilePictureManager({
       setLoadedImage({
         src: objectUrl,
         element: img,
+        originalFile: file,
         naturalWidth: img.naturalWidth,
         naturalHeight: img.naturalHeight,
         mimeType: meta.normalizedMime!,
@@ -259,11 +331,61 @@ export function ProfilePictureManager({
     setOffset({ x: layout.clampedX, y: layout.clampedY })
   }
 
-  const renderCroppedBlob = async (img: LoadedCropImage): Promise<{ blob: Blob; mime: string }> => {
-    const { left, top, drawWidth, drawHeight } = computeLayout(img, zoom, offset)
+  /**
+   * Produces both high-resolution passport-cropped original image (preserving native resolution
+   * and original quality up to 20 MB) AND the automatic 128x128 WebP header thumbnail (<= 50 KB).
+   */
+  const renderOriginalAndThumbnail = async (
+    img: LoadedCropImage
+  ): Promise<{
+    originalBlob: Blob
+    originalMime: 'image/jpeg' | 'image/png' | 'image/webp'
+    originalName: string
+    thumbnailBlob: Blob
+    thumbnailMime: 'image/webp' | 'image/jpeg' | 'image/png'
+  }> => {
+    const boxes = computeLayout(img, zoom, offset)
+
+    // Generate 128x128 lightweight header thumbnail from same crop framing
+    const thumbResult = await generateThumbnailBlobFromRect({
+      source: img.element,
+      sx: boxes.thumbSx,
+      sy: boxes.thumbSy,
+      size: boxes.thumbSize,
+    })
+
+    // Preserve untouched original file bytes if no zoom/pan was applied and image is already 35:45
+    const naturalRatio = img.naturalWidth / img.naturalHeight
+    const isExactNativePassportFrame =
+      zoom === 1 &&
+      Math.abs(boxes.clampedX) < 0.5 &&
+      Math.abs(boxes.clampedY) < 0.5 &&
+      Math.abs(naturalRatio - PASSPORT_ASPECT_RATIO) <= 0.015 &&
+      img.originalFile.size <= MAX_PROFILE_PICTURE_BYTES
+
+    if (isExactNativePassportFrame) {
+      return {
+        originalBlob: img.originalFile,
+        originalMime: img.mimeType,
+        originalName: img.originalName,
+        thumbnailBlob: thumbResult.blob,
+        thumbnailMime: thumbResult.mime,
+      }
+    }
+
+    // Export cropped area at full native pixel resolution (only clamp extreme canvas area for browser safety)
+    let targetW = boxes.outputWidth
+    let targetH = boxes.outputHeight
+    const pixelCount = targetW * targetH
+    if (pixelCount > MAX_SAFE_CANVAS_PIXELS) {
+      const ratio = Math.sqrt(MAX_SAFE_CANVAS_PIXELS / pixelCount)
+      targetW = Math.max(1, Math.floor(targetW * ratio))
+      targetH = Math.max(1, Math.round((targetW * PASSPORT_ASPECT_HEIGHT) / PASSPORT_ASPECT_WIDTH))
+    }
+
     const canvas = document.createElement('canvas')
-    canvas.width = EXPORT_WIDTH
-    canvas.height = EXPORT_HEIGHT
+    canvas.width = targetW
+    canvas.height = targetH
 
     const ctx = canvas.getContext('2d')
     if (!ctx) {
@@ -271,45 +393,145 @@ export function ProfilePictureManager({
     }
 
     ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, EXPORT_WIDTH, EXPORT_HEIGHT)
+    ctx.fillRect(0, 0, targetW, targetH)
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(img.element, boxes.sx, boxes.sy, boxes.sw, boxes.sh, 0, 0, targetW, targetH)
 
-    const scaleX = EXPORT_WIDTH / CROP_FRAME_WIDTH
-    const scaleY = EXPORT_HEIGHT / CROP_FRAME_HEIGHT
-
-    ctx.drawImage(
-      img.element,
-      left * scaleX,
-      top * scaleY,
-      drawWidth * scaleX,
-      drawHeight * scaleY
+    let targetMime: 'image/jpeg' | 'image/png' | 'image/webp' = img.mimeType
+    let origBlob = await encodeCanvasBlob(
+      canvas,
+      targetMime,
+      targetMime === 'image/png' ? undefined : 0.96
     )
 
-    const encode = (mime: string, quality?: number) =>
-      new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mime, quality))
-
-    let targetMime: string = img.mimeType
-    let blob = await encode(targetMime, targetMime === 'image/png' ? undefined : 0.88)
-
-    // Ensure cropped output remains strictly <= 1 MB (even for lossless PNG sources)
-    if (blob && blob.size > MAX_PROFILE_PICTURE_BYTES) {
+    // Only compress/switch format if lossless crop happened to exceed the 20 MB maximum
+    if ((!origBlob || origBlob.size > MAX_PROFILE_PICTURE_BYTES) && targetMime === 'image/png') {
       targetMime = 'image/webp'
-      blob = await encode('image/webp', 0.85)
+      origBlob = await encodeCanvasBlob(canvas, 'image/webp', 0.95)
     }
-    if (blob && blob.size > MAX_PROFILE_PICTURE_BYTES) {
+    if (origBlob && origBlob.size > MAX_PROFILE_PICTURE_BYTES) {
       targetMime = 'image/jpeg'
-      blob = await encode('image/jpeg', 0.82)
+      origBlob = await encodeCanvasBlob(canvas, 'image/jpeg', 0.92)
     }
 
-    if (!blob || blob.size === 0) {
-      throw new Error('Failed to generate cropped image.')
+    if (!origBlob || origBlob.size === 0) {
+      throw new Error('Failed to generate cropped profile picture.')
     }
-    if (blob.size > MAX_PROFILE_PICTURE_BYTES) {
-      throw new Error('Processed image still exceeds 1 MB. Please choose a smaller image.')
+    if (origBlob.size > MAX_PROFILE_PICTURE_BYTES) {
+      throw new Error(
+        `Processed image exceeds ${MAX_PROFILE_PICTURE_LABEL}. Please crop tighter or choose a smaller image.`
+      )
     }
 
-    return { blob, mime: targetMime }
+    const ext = targetMime === 'image/png' ? 'png' : targetMime === 'image/webp' ? 'webp' : 'jpg'
+    return {
+      originalBlob: origBlob,
+      originalMime: targetMime,
+      originalName: `passport-avatar.${ext}`,
+      thumbnailBlob: thumbResult.blob,
+      thumbnailMime: thumbResult.mime,
+    }
+  }
+
+  const uploadViaSignedDirectFlow = async (payload: {
+    originalBlob: Blob
+    originalMime: 'image/jpeg' | 'image/png' | 'image/webp'
+    originalName: string
+    thumbnailBlob: Blob
+    thumbnailMime: 'image/webp' | 'image/jpeg' | 'image/png'
+  }): Promise<{ avatarPath: string; thumbnailPath: string | null }> => {
+    const thumbExt =
+      payload.thumbnailMime === 'image/png'
+        ? 'png'
+        : payload.thumbnailMime === 'image/jpeg'
+        ? 'jpg'
+        : 'webp'
+
+    // 1. Prepare authorized signed upload URLs
+    const prepareRes = await fetch(`/api/employees/${userId}/avatar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'prepare',
+        original: {
+          name: payload.originalName,
+          type: payload.originalMime,
+          size: payload.originalBlob.size,
+        },
+        thumbnail: {
+          name: `thumb.${thumbExt}`,
+          type: payload.thumbnailMime,
+          size: payload.thumbnailBlob.size,
+        },
+      }),
+    })
+
+    const prepJson = await prepareRes.json().catch(() => null)
+    if (!prepareRes.ok || !prepJson?.success || !prepJson?.data) {
+      throw new Error(prepJson?.error || 'Failed to prepare profile picture upload.')
+    }
+
+    const {
+      originalPath,
+      thumbnailPath: nextThumbPath,
+      originalContentType,
+      thumbnailContentType,
+      originalUpload,
+      thumbnailUpload,
+    } = prepJson.data
+
+    const supabase = getSupabaseBrowserClient()
+    const storageBucket = supabase.storage.from(PROFILE_PICTURE_BUCKET)
+
+    // 2. Direct-to-storage upload (supports full 20 MB without serverless request-body limit)
+    const [origUp, thumbUp] = await Promise.all([
+      storageBucket.uploadToSignedUrl(originalPath, originalUpload.token, payload.originalBlob, {
+        contentType: originalContentType,
+        cacheControl: '31536000',
+      }),
+      storageBucket.uploadToSignedUrl(nextThumbPath, thumbnailUpload.token, payload.thumbnailBlob, {
+        contentType: thumbnailContentType,
+        cacheControl: '31536000',
+      }),
+    ])
+
+    if (origUp.error || thumbUp.error) {
+      // Abort staged uploads cleanly so zero orphan files stay in storage
+      await fetch(`/api/employees/${userId}/avatar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'abort',
+          paths: [originalPath, nextThumbPath],
+        }),
+      }).catch(() => {})
+
+      throw new Error(
+        origUp.error?.message || thumbUp.error?.message || 'Direct image upload to storage failed.'
+      )
+    }
+
+    // 3. Commit verified dual image references in DB & clean old files
+    const commitRes = await fetch(`/api/employees/${userId}/avatar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'commit',
+        originalPath,
+        thumbnailPath: nextThumbPath,
+      }),
+    })
+
+    const commitJson = await commitRes.json().catch(() => null)
+    if (!commitRes.ok || !commitJson?.success) {
+      throw new Error(commitJson?.error || 'Failed to save uploaded profile picture.')
+    }
+
+    return {
+      avatarPath: commitJson.data?.avatarPath || originalPath,
+      thumbnailPath: commitJson.data?.thumbnailPath ?? null,
+    }
   }
 
   const handleSaveCroppedPicture = async () => {
@@ -318,33 +540,54 @@ export function ProfilePictureManager({
     setValidationError(null)
 
     try {
-      const { blob, mime } = await renderCroppedBlob(loadedImage)
-      const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg'
-      const formData = new FormData()
-      formData.append('file', new File([blob], `passport-avatar.${ext}`, { type: mime }))
+      const prepared = await renderOriginalAndThumbnail(loadedImage)
+      const isPlaceholderSupabase =
+        !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+        process.env.NEXT_PUBLIC_SUPABASE_URL.includes('placeholder.supabase.co')
 
-      const response = await fetch(`/api/employees/${userId}/avatar`, {
-        method: 'POST',
-        body: formData,
-      })
+      let savedResult: { avatarPath: string; thumbnailPath: string | null }
 
-      const result = await response.json().catch(() => null)
-      if (!response.ok || !result?.success) {
-        const errMsg = result?.error || 'Failed to upload profile picture.'
-        setValidationError(errMsg)
-        toast(errMsg, 'error')
-        return
+      if (isPlaceholderSupabase && prepared.originalBlob.size + prepared.thumbnailBlob.size <= 3_500_000) {
+        const formData = new FormData()
+        formData.append(
+          'file',
+          new File([prepared.originalBlob], prepared.originalName, { type: prepared.originalMime })
+        )
+        formData.append(
+          'thumbnail',
+          new File([prepared.thumbnailBlob], 'thumbnail.webp', { type: prepared.thumbnailMime })
+        )
+        const response = await fetch(`/api/employees/${userId}/avatar`, {
+          method: 'POST',
+          body: formData,
+        })
+        const json = await response.json().catch(() => null)
+        if (!response.ok || !json?.success) {
+          throw new Error(json?.error || 'Failed to upload profile picture.')
+        }
+        savedResult = {
+          avatarPath: json.data?.avatarPath || null,
+          thumbnailPath: json.data?.thumbnailPath ?? null,
+        }
+      } else {
+        savedResult = await uploadViaSignedDirectFlow(prepared)
       }
 
-      const nextAvatarPath = result.data?.avatarPath || null
-      setAvatarPath(nextAvatarPath)
+      const wasReplaced = Boolean(avatarPath)
+      setAvatarPath(savedResult.avatarPath)
+      setThumbnailPath(savedResult.thumbnailPath)
       setImgLoadFailed(false)
+
       window.dispatchEvent(
         new CustomEvent(EMPLOYEE_AVATAR_UPDATED_EVENT, {
-          detail: { userId, avatarPath: nextAvatarPath },
+          detail: {
+            userId,
+            avatarPath: savedResult.avatarPath,
+            thumbnailPath: savedResult.thumbnailPath,
+          },
         })
       )
-      toast(avatarPath ? 'Profile picture replaced.' : 'Profile picture uploaded.', 'success')
+      toast(wasReplaced ? 'Profile picture replaced.' : 'Profile picture uploaded.', 'success')
       setCropModalOpen(false)
       setLoadedImage(null)
       router.refresh()
@@ -354,6 +597,102 @@ export function ProfilePictureManager({
       toast(msg, 'error')
     } finally {
       setUploading(false)
+    }
+  }
+
+  /**
+   * Controlled one-time client-side backfill for legacy employees who have an existing
+   * avatar_path without avatar_thumbnail_path. Runs from the already-loaded profile portrait
+   * (zero extra fetch, zero modification of original avatar_path, runs at most once per version).
+   */
+  const handlePortraitLoaded = async (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const currentAvatarPath = avatarPath
+    if (
+      !canManage ||
+      !currentAvatarPath ||
+      thumbnailPath ||
+      backfillAttemptedRef.current === currentAvatarPath
+    ) {
+      return
+    }
+    backfillAttemptedRef.current = currentAvatarPath
+
+    const imgEl = e.currentTarget
+    if (imgEl.naturalWidth <= 0 || imgEl.naturalHeight <= 0) return
+
+    try {
+      const side = Math.min(imgEl.naturalWidth, imgEl.naturalHeight)
+      const sx = (imgEl.naturalWidth - side) / 2
+      const sy = (imgEl.naturalHeight - side) * 0.16
+
+      const thumbResult = await generateThumbnailBlobFromRect({
+        source: imgEl,
+        sx,
+        sy,
+        size: side,
+      })
+
+      const thumbExt =
+        thumbResult.mime === 'image/png' ? 'png' : thumbResult.mime === 'image/jpeg' ? 'jpg' : 'webp'
+
+      const prepRes = await fetch(`/api/employees/${userId}/avatar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'prepare-thumbnail',
+          expectedAvatarPath: currentAvatarPath,
+          thumbnail: {
+            name: `thumb.${thumbExt}`,
+            type: thumbResult.mime,
+            size: thumbResult.blob.size,
+          },
+        }),
+      })
+      const prepJson = await prepRes.json().catch(() => null)
+      if (!prepRes.ok || !prepJson?.success || !prepJson?.data) return
+
+      const { thumbnailPath: nextThumbPath, thumbnailContentType, thumbnailUpload } = prepJson.data
+      const supabase = getSupabaseBrowserClient()
+      const up = await supabase.storage
+        .from(PROFILE_PICTURE_BUCKET)
+        .uploadToSignedUrl(nextThumbPath, thumbnailUpload.token, thumbResult.blob, {
+          contentType: thumbnailContentType,
+          cacheControl: '31536000',
+        })
+
+      if (up.error) {
+        await fetch(`/api/employees/${userId}/avatar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'abort', paths: [nextThumbPath] }),
+        }).catch(() => {})
+        return
+      }
+
+      const commitRes = await fetch(`/api/employees/${userId}/avatar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'commit-thumbnail',
+          expectedAvatarPath: currentAvatarPath,
+          thumbnailPath: nextThumbPath,
+        }),
+      })
+      const commitJson = await commitRes.json().catch(() => null)
+      if (!commitRes.ok || !commitJson?.success) return
+
+      setThumbnailPath(nextThumbPath)
+      window.dispatchEvent(
+        new CustomEvent(EMPLOYEE_AVATAR_UPDATED_EVENT, {
+          detail: {
+            userId,
+            avatarPath: currentAvatarPath,
+            thumbnailPath: nextThumbPath,
+          },
+        })
+      )
+    } catch {
+      // Non-fatal silent backoff for legacy backfill
     }
   }
 
@@ -370,11 +709,12 @@ export function ProfilePictureManager({
       }
 
       setAvatarPath(null)
+      setThumbnailPath(null)
       setImgLoadFailed(false)
       setRemoveModalOpen(false)
       window.dispatchEvent(
         new CustomEvent(EMPLOYEE_AVATAR_UPDATED_EVENT, {
-          detail: { userId, avatarPath: null },
+          detail: { userId, avatarPath: null, thumbnailPath: null },
         })
       )
       toast('Profile picture removed.', 'success')
@@ -391,7 +731,7 @@ export function ProfilePictureManager({
 
   return (
     <div className="flex flex-col sm:flex-row sm:items-center gap-5">
-      {/* Passport 35:45 (7:9) Frame */}
+      {/* Passport 35:45 (7:9) Frame — uses original high-resolution image */}
       <div
         className="w-24 sm:w-28 rounded-erp-lg border-2 border-surface-border bg-slate-100 overflow-hidden shrink-0 shadow-xs relative flex items-center justify-center"
         style={{ aspectRatio: `${PASSPORT_ASPECT_WIDTH} / ${PASSPORT_ASPECT_HEIGHT}` }}
@@ -401,6 +741,7 @@ export function ProfilePictureManager({
           <img
             src={avatarSrc}
             alt={`${employeeName} passport portrait`}
+            onLoad={handlePortraitLoaded}
             onError={() => setImgLoadFailed(true)}
             className="w-full h-full object-cover select-none"
           />
@@ -466,7 +807,7 @@ export function ProfilePictureManager({
               </div>
 
               <p className="text-[11px] text-ink-muted leading-snug">
-                Passport portrait (35:45 ratio) • JPG, JPEG, PNG, or WebP • Max 1 MB
+                Passport portrait (35:45 ratio) • JPG, JPEG, PNG, or WebP • Max {MAX_PROFILE_PICTURE_LABEL}
               </p>
 
               {validationError && !cropModalOpen && (
@@ -595,7 +936,7 @@ export function ProfilePictureManager({
                   className="w-[140px] h-[180px] rounded-erp border border-surface-border shadow-xs bg-white"
                 />
                 <span className="text-[11px] text-ink-muted text-center">
-                  7:9 Portrait Ratio • Max 1 MB
+                  7:9 Portrait Ratio • Max {MAX_PROFILE_PICTURE_LABEL}
                 </span>
               </div>
             </div>

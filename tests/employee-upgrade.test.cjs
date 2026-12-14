@@ -27,6 +27,12 @@ function loadTsModule(relPath, deps = {}) {
         : target + '/index.ts'
       return loadTsModule(withExt, deps)
     }
+    if (reqPath.startsWith('./') || reqPath.startsWith('../')) {
+      const resolved = path.resolve(path.dirname(fullPath), reqPath)
+      const rel = path.relative(path.join(__dirname, '..'), resolved)
+      const withExt = fs.existsSync(resolved + '.ts') ? rel + '.ts' : path.join(rel, 'index.ts')
+      return loadTsModule(withExt, deps)
+    }
     return require(reqPath)
   }
 
@@ -373,6 +379,7 @@ test('Employee Delete: authorized admin soft-deletes employee, bans auth, revoke
         role_id: 'role-op',
         account_state: 'active',
         avatar_path: `${TARGET_EMP_ID}/portrait.jpg`,
+        avatar_thumbnail_path: `${TARGET_EMP_ID}/thumbnail-1.webp`,
         deleted_at: null,
         roles: { id: 'role-op', name: 'Floor Operator', is_system: false },
       },
@@ -394,6 +401,10 @@ test('Employee Delete: authorized admin soft-deletes employee, bans auth, revoke
     bytes: createValidJpegBytes(),
     contentType: 'image/jpeg',
   })
+  backend.storageBuckets['employee-avatars'].set(`${TARGET_EMP_ID}/thumbnail-1.webp`, {
+    bytes: createValidWebpVp8xBytes(128, 128),
+    contentType: 'image/webp',
+  })
 
   const { actions, revokedUsers } = buildEmployeeActions({ backend })
   const res = await actions.deleteEmployeeAction(TARGET_EMP_ID)
@@ -407,6 +418,7 @@ test('Employee Delete: authorized admin soft-deletes employee, bans auth, revoke
   assert.equal(deletedRow.deleted_by, ADMIN_ID)
   assert.equal(deletedRow.account_state, 'disabled')
   assert.equal(deletedRow.avatar_path, null)
+  assert.equal(deletedRow.avatar_thumbnail_path, null)
 
   // Tokens revoked & Auth user banned + password randomized
   assert.deepEqual(revokedUsers, [TARGET_EMP_ID])
@@ -416,8 +428,9 @@ test('Employee Delete: authorized admin soft-deletes employee, bans auth, revoke
   assert.equal(backend.authUpdates[0].attrs.ban_duration, '876000h')
   assert.ok(backend.authUpdates[0].attrs.password)
 
-  // Stored avatar removed from bucket
+  // Stored original & thumbnail removed from bucket
   assert.equal(backend.storageBuckets['employee-avatars'].has(`${TARGET_EMP_ID}/portrait.jpg`), false)
+  assert.equal(backend.storageBuckets['employee-avatars'].has(`${TARGET_EMP_ID}/thumbnail-1.webp`), false)
 
   // Historical sheets, needle transactions, and audit logs remain intact and still reference TARGET_EMP_ID
   assert.equal(backend.db.needle_daily_sheets[0].created_by, TARGET_EMP_ID)
@@ -575,20 +588,20 @@ test('Deleted Employee Auth Prevention: deleted account cannot sign in, activate
 
 const avatarValidation = loadTsModule('src/lib/profile-picture/validation.ts')
 
-test('Profile Picture Validation: accepts valid JPG/PNG/WebP <= 1 MB and rejects > 1 MB, invalid types, and spoofed files', () => {
-  // Valid formats <= 1 MB
+test('Profile Picture Validation: accepts valid JPG/PNG/WebP <= 20 MB and rejects > 20 MB, invalid types, and spoofed files', () => {
+  // Valid formats <= 20 MB
   assert.equal(avatarValidation.inspectAndValidateImageBuffer(createValidPngBytes(350, 450), 'image/png').valid, true)
   assert.equal(avatarValidation.inspectAndValidateImageBuffer(createValidJpegBytes(350, 450), 'image/jpeg').valid, true)
   assert.equal(avatarValidation.inspectAndValidateImageBuffer(createValidWebpVp8xBytes(350, 450), 'image/webp').valid, true)
 
-  // Metadata size check: exact 1 MB accepted, 1 MB + 1 byte rejected
-  assert.equal(avatarValidation.validateAvatarFileMetadata({ name: 'a.jpg', type: 'image/jpeg', size: 1024 * 1024 }).valid, true)
-  const tooBigMeta = avatarValidation.validateAvatarFileMetadata({ name: 'a.jpg', type: 'image/jpeg', size: 1024 * 1024 + 1 })
+  // Metadata size check: exact 20 MB accepted, 20 MB + 1 byte rejected
+  assert.equal(avatarValidation.validateAvatarFileMetadata({ name: 'a.jpg', type: 'image/jpeg', size: 20 * 1024 * 1024 }).valid, true)
+  const tooBigMeta = avatarValidation.validateAvatarFileMetadata({ name: 'a.jpg', type: 'image/jpeg', size: 20 * 1024 * 1024 + 1 })
   assert.equal(tooBigMeta.valid, false)
-  assert.match(tooBigMeta.error, /1 MB/)
+  assert.match(tooBigMeta.error, /20 MB/)
 
   // Oversized buffer rejected by binary validator too
-  const oversizedBuf = new Uint8Array(1024 * 1024 + 1)
+  const oversizedBuf = new Uint8Array(20 * 1024 * 1024 + 1)
   assert.equal(avatarValidation.inspectAndValidateImageBuffer(oversizedBuf, 'image/png').valid, false)
 
   // Invalid format rejected
@@ -758,15 +771,19 @@ test('UI Isolation: profile pictures are NOT loaded on unrelated pages and delet
   assert.equal(tableSrc.includes('sortEmployeesByEmployeeId'), true)
 })
 
-test('Header Avatar: displays logged-in profile picture with circular fit, fallback, and live update sync', () => {
+test('Header Avatar: displays logged-in thumbnail only with circular fit, fallback, and live update sync', () => {
   const headerSrc = fs.readFileSync(path.join(__dirname, '..', 'src/components/layout/header.tsx'), 'utf8')
   const managerSrc = fs.readFileSync(path.join(__dirname, '..', 'src/components/profile/profile-picture-manager.tsx'), 'utf8')
 
-  // Uses existing buildAvatarUrl & user.profile.avatar_path (zero extra DB queries)
-  assert.equal(headerSrc.includes('user.profile.avatar_path'), true)
-  assert.equal(headerSrc.includes('buildAvatarUrl(user.id, avatarPath)'), true)
-  assert.equal(avatarValidation.buildAvatarUrl(TARGET_EMP_ID, `${TARGET_EMP_ID}/abc.jpg`), `/api/employees/${TARGET_EMP_ID}/avatar?v=abc.jpg`)
-  assert.equal(avatarValidation.buildAvatarUrl(TARGET_EMP_ID, null), null)
+  // Uses lightweight thumbnail URL & user.profile.avatar_thumbnail_path ONLY (never original high-res)
+  assert.equal(headerSrc.includes('user.profile.avatar_thumbnail_path'), true)
+  assert.equal(headerSrc.includes('buildAvatarThumbnailUrl(user.id, thumbnailPath)'), true)
+  assert.equal(headerSrc.includes('buildAvatarUrl('), false)
+  assert.equal(
+    avatarValidation.buildAvatarThumbnailUrl(TARGET_EMP_ID, `${TARGET_EMP_ID}/thumbnail-1.webp`),
+    `/api/employees/${TARGET_EMP_ID}/avatar?variant=thumbnail&v=thumbnail-1.webp`
+  )
+  assert.equal(avatarValidation.buildAvatarThumbnailUrl(TARGET_EMP_ID, null), null)
 
   // Preserves circular w-8 h-8 avatar, object-cover fitting, and letter fallback on null or onError
   assert.equal(headerSrc.includes('w-8 h-8 rounded-full'), true)

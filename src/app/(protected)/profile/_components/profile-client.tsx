@@ -77,6 +77,7 @@ export function ProfileClient({ user }: { user: CurrentUser }) {
             userId={user.profile.id}
             employeeName={user.profile.name}
             initialAvatarPath={user.profile.avatar_path ?? null}
+            initialThumbnailPath={user.profile.avatar_thumbnail_path ?? null}
             canManage={true}
             details={
               <div className="min-w-0">

@@ -8,7 +8,7 @@ import { OnlineStatusBadge } from '@/components/ui/status-badge'
 import { usePresence } from '@/components/presence/presence-provider'
 import {
   EMPLOYEE_AVATAR_UPDATED_EVENT,
-  buildAvatarUrl,
+  buildAvatarThumbnailUrl,
 } from '@/lib/profile-picture/validation'
 
 export function Header({
@@ -21,21 +21,27 @@ export function Header({
   const { isUserOnline } = usePresence()
   const isOnline = isUserOnline(user.id)
 
-  const [avatarPath, setAvatarPath] = React.useState<string | null>(
-    user.profile.avatar_path ?? null
+  const [thumbnailPath, setThumbnailPath] = React.useState<string | null>(
+    user.profile.avatar_thumbnail_path ?? null
   )
   const [imgLoadFailed, setImgLoadFailed] = React.useState(false)
 
   React.useEffect(() => {
-    setAvatarPath(user.profile.avatar_path ?? null)
+    setThumbnailPath(user.profile.avatar_thumbnail_path ?? null)
     setImgLoadFailed(false)
-  }, [user.profile.avatar_path])
+  }, [user.profile.avatar_thumbnail_path])
 
   React.useEffect(() => {
     const handleAvatarUpdated = (event: Event) => {
-      const detail = (event as CustomEvent<{ userId?: string; avatarPath?: string | null }>).detail
+      const detail = (
+        event as CustomEvent<{
+          userId?: string
+          avatarPath?: string | null
+          thumbnailPath?: string | null
+        }>
+      ).detail
       if (detail && detail.userId === user.id) {
-        setAvatarPath(detail.avatarPath ?? null)
+        setThumbnailPath(detail.thumbnailPath ?? null)
         setImgLoadFailed(false)
       }
     }
@@ -46,7 +52,8 @@ export function Header({
     }
   }, [user.id])
 
-  const avatarSrc = !imgLoadFailed ? buildAvatarUrl(user.id, avatarPath) : null
+  // Strictly load only the lightweight 128x128 thumbnail in the global header (never high-res original)
+  const avatarSrc = !imgLoadFailed ? buildAvatarThumbnailUrl(user.id, thumbnailPath) : null
 
   return (
     <header className="sticky top-0 z-30 h-16 bg-white border-b border-surface-border px-4 lg:px-8 flex items-center justify-between shadow-xs print:hidden">
