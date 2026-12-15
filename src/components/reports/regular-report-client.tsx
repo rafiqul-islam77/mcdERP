@@ -15,6 +15,7 @@ import {
   Search,
 } from 'lucide-react'
 import { Card } from '@/components/ui/card'
+import { getDhakaTodayStr } from '@/lib/date/dhaka'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -57,7 +58,7 @@ export function RegularReportClient({
   allowedCategories,
   isSiteAdmin: _isSiteAdmin,
 }: RegularReportClientProps) {
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const todayStr = getDhakaTodayStr()
 
   // ---------------------------------------------------------------------------
   // Card 1 State: Daily Stock

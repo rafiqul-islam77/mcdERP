@@ -29,7 +29,7 @@ export const getCurrentProfile = cache(async (): Promise<ProfileWithRelations | 
     .select(`
       *,
       designations:designation_id(id, name, code),
-      roles:role_id(id, name, is_system),
+      roles:role_id(id, name, is_system, active),
       floors:floor_id(id, name, code)
     `)
     .eq('id', user.id)
@@ -72,7 +72,7 @@ export const getCurrentUserFull = cache(async (): Promise<CurrentUser | null> =>
 
   const permissions = await getUserPermissions(profile.id)
   const isSiteAdmin = profile.roles
-    ? Boolean(profile.roles.is_system && profile.roles.name === 'Site Admin')
+    ? Boolean(profile.roles.active !== false && profile.roles.is_system && profile.roles.name === 'Site Admin')
     : await checkIsSiteAdmin(profile.id)
 
   return {
@@ -131,6 +131,7 @@ export async function getActiveApiActor(): Promise<CurrentUser | null> {
   if (!current) return null
   if (current.profile.deleted_at) return null
   if (current.profile.account_state !== 'active') return null
+  if (current.profile.roles && current.profile.roles.active === false) return null
   return current
 }
 

@@ -3,10 +3,8 @@ import {
   getBatchDailyReportData,
   fetchAllRowsPaginated,
 } from '@/lib/reports/daily-report-service'
-import {
-  getBatchMonthlyReportData,
-  getMonthBoundaries,
-} from '@/lib/reports/monthly-report-service'
+import { getBatchMonthlyReportData, getMonthBoundaries } from '@/lib/reports/monthly-report-service'
+import { getDhakaTodayStr } from '@/lib/date/dhaka'
 import type {
   DailyEntryCategory,
   DailyReportData,
@@ -256,6 +254,19 @@ export async function getDashboardDataWithReports(
     endDate: string
   }[] = []
 
+  const todayDhaka = getDhakaTodayStr()
+  const assignedFloorItemKeys = new Set<string>()
+  for (const rep of dailyReports) {
+    for (const row of rep.rows) {
+      assignedFloorItemKeys.add(`${rep.floorId}__${rep.category}__${row.needle_item_id}`)
+    }
+  }
+  for (const rep of monthlyReports) {
+    for (const row of rep.rows) {
+      assignedFloorItemKeys.add(`${rep.floorId}__${rep.category}__${row.needle_item_id}`)
+    }
+  }
+
   for (let i = 11; i >= 0; i--) {
     let y = filters.year
     let m = filters.month - i
@@ -264,13 +275,15 @@ export async function getDashboardDataWithReports(
       y -= 1
     }
     const boundaries = getMonthBoundaries({ year: y, month: m })
+    const isOngoingCurrentMonth =
+      todayDhaka >= boundaries.monthStart && todayDhaka <= boundaries.monthEnd
     monthTargets.push({
       year: y,
       month: m,
       monthString: boundaries.monthString,
       label: `${MONTH_SHORT_NAMES[m - 1]} '${String(y).slice(-2)}`,
       startDate: boundaries.monthStart,
-      endDate: boundaries.monthEnd,
+      endDate: isOngoingCurrentMonth ? todayDhaka : boundaries.monthEnd,
     })
   }
 
@@ -333,6 +346,7 @@ export async function getDashboardDataWithReports(
     for (const tx of bucket.txs) {
       if (tx.transaction_date > filters.date) continue
       const key = `${tx.floor_id}__${bucket.category}__${tx.needle_item_id}`
+      if (!assignedFloorItemKeys.has(key)) continue
       const cur = itemMovementMap.get(key) || { lastDate: null, firstDate: null }
 
       if (!cur.firstDate || tx.transaction_date < cur.firstDate) {
@@ -367,6 +381,8 @@ export async function getDashboardDataWithReports(
       let bDelivery = 0
 
       for (const t of bucket.txs) {
+        const key = `${t.floor_id}__${bucket.category}__${t.needle_item_id}`
+        if (!assignedFloorItemKeys.has(key)) continue
         const q = Number(t.quantity) || 0
         if (t.transaction_date <= target.endDate) {
           switch (t.transaction_type) {
@@ -390,15 +406,15 @@ export async function getDashboardDataWithReports(
       }
 
       if (bucket.category === 'RUNNING') {
-        runningStock = Math.max(0, bBalance)
+        runningStock = bBalance
         runningReceived = bReceived
         runningDelivery = bDelivery
       } else if (bucket.category === 'NEW') {
-        newStock = Math.max(0, bBalance)
+        newStock = bBalance
         newReceived = bReceived
         newDelivery = bDelivery
       } else if (bucket.category === 'IDLE') {
-        idleStock = Math.max(0, bBalance)
+        idleStock = bBalance
         idleReceived = bReceived
         idleDelivery = bDelivery
       }

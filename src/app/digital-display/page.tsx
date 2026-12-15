@@ -19,7 +19,15 @@ export default async function DigitalDisplayPage() {
     await requirePermission(actor.profile.id, PERMISSIONS.DIGITAL_DISPLAY.VIEW)
   }
 
-  const initialPayload = await loadDigitalDisplayData(actor)
+  const initialPayload = await loadDigitalDisplayData(actor, {
+    includeOrganogram: false,
+  })
 
-  return <DisplayRotation initialPayload={initialPayload} />
+  return (
+    <DisplayRotation
+      initialPayload={initialPayload}
+      userId={actor.profile.id}
+      permissionScope={actor.isSiteAdmin ? 'admin' : 'viewer'}
+    />
+  )
 }

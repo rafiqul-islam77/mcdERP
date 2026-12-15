@@ -1,5 +1,6 @@
 import { getAdminClient } from '@/lib/supabase/admin'
 import { requireActiveAccount } from '@/lib/auth'
+import { getDhakaTodayStr } from '@/lib/date/dhaka'
 import {
   fetchAllRowsPaginated,
   getAllCategorySettings,
@@ -144,22 +145,14 @@ export async function getBatchMonthlyReportData(params: {
   const { monthStart, monthLabel, monthString } = boundaries
   let { monthEnd } = boundaries
 
-  // Month-to-date handling: if reporting the current calendar month, clamp cutoff to today
-  const now = new Date()
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  // Month-to-date handling: if reporting the current calendar month (Asia/Dhaka), clamp cutoff to today
+  const today = getDhakaTodayStr()
   const isOngoingCurrentMonth = today >= monthStart && today <= monthEnd
   if (isOngoingCurrentMonth) {
     monthEnd = today
   }
 
-  let actor = params.actor
-  if (!actor) {
-    try {
-      actor = await requireActiveAccount()
-    } catch {
-      actor = { profile: { name: 'System Operator' }, isSiteAdmin: true }
-    }
-  }
+  const actor = params.actor ?? (await requireActiveAccount())
 
   const admin = getAdminClient()
 
@@ -291,7 +284,7 @@ export async function getBatchMonthlyReportData(params: {
       const iAssign = await fetchAllRowsPaginated<any>(() =>
         admin
           .from('idle_needle_floor_assignments')
-          .select('floor_id, needle_item_id')
+          .select('id, floor_id, needle_item_id')
           .in('floor_id', params.floorIds)
           .order('id', { ascending: true })
       )

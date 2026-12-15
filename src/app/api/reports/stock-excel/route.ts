@@ -1,16 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getCurrentUserFull } from '@/lib/auth'
+import { getActiveApiActor } from '@/lib/auth'
 import { getDailyStockReportDataAction } from '@/app/actions/reports'
 import { generateDailyStockReportWorkbook } from '@/lib/reports/excel-stock-report'
+import { getDhakaTodayStr } from '@/lib/date/dhaka'
 
 export async function GET(request: NextRequest) {
-  const user = await getCurrentUserFull()
+  const user = await getActiveApiActor()
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   const { searchParams } = new URL(request.url)
-  const date = searchParams.get('date') || new Date().toISOString().slice(0, 10)
+  const date = searchParams.get('date') || getDhakaTodayStr()
   const floorId = searchParams.get('floorId') || 'all'
 
   // Permission check

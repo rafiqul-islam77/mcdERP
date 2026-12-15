@@ -16,6 +16,10 @@ import {
 import type { RealtimePostgresChangesPayload } from '@supabase/supabase-js'
 import { useToast } from '@/components/ui/toast'
 import {
+  computeAvailableStockForDelivery,
+  computePresentBalance,
+} from '@/lib/stock/calculation'
+import {
   saveCellDraftAndEnqueueOp,
   getSheetDraft,
   getPendingOperations,
@@ -391,7 +395,14 @@ export function DailyEntryShell({
                 const dvld = activeOpMap.has(dvldKey) ? activeOpMap.get(dvldKey)! : r.delivery
                 const rcvd = activeOpMap.has(rcvdKey) ? activeOpMap.get(rcvdKey)! : r.received
                 const bnr = activeOpMap.has(bnrKey) ? activeOpMap.get(bnrKey)! : r.bnr
-                const present = r.previous + rcvd + r.transfer_in - dvld - r.transfer_out
+                const present = computePresentBalance({
+                  previous: r.previous,
+                  received: rcvd,
+                  delivery: dvld,
+                  transfer_in: r.transfer_in,
+                  transfer_out: r.transfer_out,
+                  adjustment: r.adjustment,
+                })
                 return { ...r, delivery: dvld, received: rcvd, bnr, present }
               })
             }
@@ -624,7 +635,14 @@ export function DailyEntryShell({
                 const rcvd = pendingSet.has(`${r.needle_item_id}-received`) && cell.received !== undefined ? cell.received : r.received
                 const dvld = pendingSet.has(`${r.needle_item_id}-delivery`) && cell.delivery !== undefined ? cell.delivery : r.delivery
                 const bnr = pendingSet.has(`${r.needle_item_id}-bnr`) && cell.bnr !== undefined ? cell.bnr : r.bnr
-                const present = r.previous + rcvd + r.transfer_in - dvld - r.transfer_out
+                const present = computePresentBalance({
+                  previous: r.previous,
+                  received: rcvd,
+                  delivery: dvld,
+                  transfer_in: r.transfer_in,
+                  transfer_out: r.transfer_out,
+                  adjustment: r.adjustment,
+                })
 
                 return {
                   ...r,
@@ -819,6 +837,7 @@ export function DailyEntryShell({
             let dvld = r.delivery
             let trfIn = r.transfer_in
             let trfOut = r.transfer_out
+            let adj = r.adjustment ?? 0
             let rowReqNo = r.req_no
             const trfNote = r.last_transfer_note
 
@@ -835,15 +854,27 @@ export function DailyEntryShell({
               trfIn = Math.max(0, r.transfer_in + transferDelta)
             } else if (txType === 'TRANSFER_OUT' && transferDelta !== null) {
               trfOut = Math.max(0, r.transfer_out + transferDelta)
+            } else if (txType === 'ADJUSTMENT_IN' && transferDelta !== null) {
+              adj += transferDelta
+            } else if (txType === 'ADJUSTMENT_OUT' && transferDelta !== null) {
+              adj -= transferDelta
             }
 
-            const present = r.previous + rcvd + trfIn - dvld - trfOut
+            const present = computePresentBalance({
+              previous: r.previous,
+              received: rcvd,
+              delivery: dvld,
+              transfer_in: trfIn,
+              transfer_out: trfOut,
+              adjustment: adj,
+            })
             return {
               ...r,
               received: rcvd,
               delivery: dvld,
               transfer_in: trfIn,
               transfer_out: trfOut,
+              adjustment: adj,
               present,
               req_no: rowReqNo,
               last_transfer_note: trfNote,
@@ -903,8 +934,15 @@ export function DailyEntryShell({
           setRows((prev) => {
             const nextRows = prev.map((r) => {
               if (r.needle_item_id !== needleItemId) return r
-              const newPrev = Math.max(0, r.previous + delta)
-              const present = newPrev + r.received + r.transfer_in - r.delivery - r.transfer_out
+              const newPrev = r.previous + delta
+              const present = computePresentBalance({
+                previous: newPrev,
+                received: r.received,
+                delivery: r.delivery,
+                transfer_in: r.transfer_in,
+                transfer_out: r.transfer_out,
+                adjustment: r.adjustment,
+              })
               return {
                 ...r,
                 previous: newPrev,
@@ -1148,10 +1186,13 @@ export function DailyEntryShell({
       if (field === 'delivery') {
         const targetRow = rowsRef.current.find((r) => r.needle_item_id === needleItemId)
         if (targetRow) {
-          const availableStock = Math.max(
-            0,
-            (targetRow.previous || 0) + (targetRow.received || 0) + (targetRow.transfer_in || 0) - (targetRow.transfer_out || 0)
-          )
+          const availableStock = computeAvailableStockForDelivery({
+            previous: targetRow.previous,
+            received: targetRow.received,
+            transfer_in: targetRow.transfer_in,
+            transfer_out: targetRow.transfer_out,
+            adjustment: targetRow.adjustment,
+          })
           if (value > availableStock) {
             toast(`Delivery cannot exceed available stock (${availableStock}).`, 'error')
             return
@@ -1167,7 +1208,14 @@ export function DailyEntryShell({
           const newRcvd = field === 'received' ? value : r.received
           const newDvld = field === 'delivery' ? value : r.delivery
           const newBnr = field === 'bnr' ? value : r.bnr
-          const newPresent = r.previous + newRcvd + r.transfer_in - newDvld - r.transfer_out
+          const newPresent = computePresentBalance({
+            previous: r.previous,
+            received: newRcvd,
+            delivery: newDvld,
+            transfer_in: r.transfer_in,
+            transfer_out: r.transfer_out,
+            adjustment: r.adjustment,
+          })
           const newReqNo =
             field === 'received'
               ? newRcvd > 0
@@ -1278,7 +1326,14 @@ export function DailyEntryShell({
           setRows((prev) =>
             prev.map((r) => {
               if (r.needle_item_id === needleItemId) {
-                const present = r.previous + r.received + r.transfer_in - newDvld - r.transfer_out
+                const present = computePresentBalance({
+                  previous: r.previous,
+                  received: r.received,
+                  delivery: newDvld,
+                  transfer_in: r.transfer_in,
+                  transfer_out: r.transfer_out,
+                  adjustment: r.adjustment,
+                })
                 return {
                   ...r,
                   delivery: newDvld,
@@ -1300,7 +1355,14 @@ export function DailyEntryShell({
                   ? {
                       ...r,
                       delivery: newDvld,
-                      present: r.previous + r.received + r.transfer_in - newDvld - r.transfer_out,
+                      present: computePresentBalance({
+                        previous: r.previous,
+                        received: r.received,
+                        delivery: newDvld,
+                        transfer_in: r.transfer_in,
+                        transfer_out: r.transfer_out,
+                        adjustment: r.adjustment,
+                      }),
                     }
                   : r
               ),
@@ -1425,7 +1487,14 @@ export function DailyEntryShell({
             ? {
                 ...r,
                 received: value,
-                present: r.previous + value + r.transfer_in - r.delivery - r.transfer_out,
+                present: computePresentBalance({
+                  previous: r.previous,
+                  received: value,
+                  delivery: r.delivery,
+                  transfer_in: r.transfer_in,
+                  transfer_out: r.transfer_out,
+                  adjustment: r.adjustment,
+                }),
                 req_no: enteredReqNo,
               }
             : r.received > 0 && applyToAll
@@ -1459,7 +1528,14 @@ export function DailyEntryShell({
               ? {
                   ...r,
                   received: value,
-                  present: r.previous + value + r.transfer_in - r.delivery - r.transfer_out,
+                  present: computePresentBalance({
+                    previous: r.previous,
+                    received: value,
+                    delivery: r.delivery,
+                    transfer_in: r.transfer_in,
+                    transfer_out: r.transfer_out,
+                    adjustment: r.adjustment,
+                  }),
                   req_no: enteredReqNo,
                 }
               : r.received > 0 && applyToAll
@@ -1524,7 +1600,14 @@ export function DailyEntryShell({
             ? {
                 ...r,
                 received: 0,
-                present: r.previous + r.transfer_in - r.delivery - r.transfer_out,
+                present: computePresentBalance({
+                  previous: r.previous,
+                  received: 0,
+                  delivery: r.delivery,
+                  transfer_in: r.transfer_in,
+                  transfer_out: r.transfer_out,
+                  adjustment: r.adjustment,
+                }),
               }
             : r
         )

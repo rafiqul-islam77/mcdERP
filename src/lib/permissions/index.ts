@@ -80,7 +80,7 @@ export const isSiteAdmin = cache(async (profileId: string): Promise<boolean> => 
   const supabase = await createClient()
   const profileRes = await supabase
     .from('profiles')
-    .select('deleted_at, roles(is_system, name)')
+    .select('deleted_at, roles(is_system, name, active)')
     .eq('id', profileId)
     .single()
 
@@ -88,7 +88,7 @@ export const isSiteAdmin = cache(async (profileId: string): Promise<boolean> => 
   if (profileRes.error && (profileRes.error.code === '42703' || profileRes.error.message?.includes('deleted_at'))) {
     const fallback = await supabase
       .from('profiles')
-      .select('roles(is_system, name)')
+      .select('roles(is_system, name, active)')
       .eq('id', profileId)
       .single()
     profile = fallback.data as typeof profile
@@ -98,8 +98,8 @@ export const isSiteAdmin = cache(async (profileId: string): Promise<boolean> => 
     return false
   }
 
-  const role = (profile?.roles as unknown) as { is_system: boolean; name: string } | null
-  return Boolean(role?.is_system && role?.name === 'Site Admin')
+  const role = (profile?.roles as unknown) as { is_system: boolean; name: string; active: boolean } | null
+  return Boolean(role?.active && role?.is_system && role?.name === 'Site Admin')
 })
 
 /**

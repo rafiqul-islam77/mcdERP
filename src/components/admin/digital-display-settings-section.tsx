@@ -380,7 +380,7 @@ export function DigitalDisplaySettingsSection({
                 className="w-40 text-xs font-mono font-semibold px-3 py-2 rounded-erp border border-surface-border bg-surface text-ink focus:outline-none focus:ring-1 focus:ring-brand disabled:opacity-60"
               />
               <span className="text-[11px] text-ink-muted">
-                Range: 15–600s (Default: 60s)
+                Saved range: 15–600s (Runtime stats refresh follows the 60-minute optimization policy)
               </span>
             </div>
           </div>

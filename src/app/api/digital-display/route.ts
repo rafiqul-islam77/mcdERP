@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { getActiveApiActor } from '@/lib/auth'
 import { hasPermission } from '@/lib/permissions'
 import { PERMISSIONS } from '@/lib/permissions/keys'
@@ -10,7 +10,7 @@ export const dynamic = 'force-dynamic'
  * Read-only Digital Display Board endpoint for periodic reconciliation & Realtime updates.
  * Strictly requires an active session and digital_display.view (or Site Admin).
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   const actor = await getActiveApiActor()
   if (!actor) {
     return NextResponse.json(
@@ -34,7 +34,12 @@ export async function GET() {
   }
 
   try {
-    const payload = await loadDigitalDisplayData(actor)
+    const maybeReq = request as NextRequest | undefined
+    const includeOrganogramParam =
+      maybeReq?.nextUrl?.searchParams?.get('includeOrganogram') ?? null
+    const includeOrganogram =
+      includeOrganogramParam === '1' || includeOrganogramParam === 'true'
+    const payload = await loadDigitalDisplayData(actor, { includeOrganogram })
     return NextResponse.json(
       { success: true, data: payload },
       {

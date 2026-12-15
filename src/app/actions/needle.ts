@@ -8,19 +8,23 @@ import { NeedleItemSchema } from '@/lib/validation/schemas'
 import { revalidatePath } from 'next/cache'
 import type { ActionResult, NeedleGroup, NeedleRowItem, Floor } from '@/types'
 import { getNeedleCatalog } from '@/lib/needles/catalogs'
+import { fetchAllRowsPaginated as sharedFetchAllRowsPaginated } from '@/lib/supabase/pagination'
 
-// Supabase caps each response. Advance by the number actually returned so a
-// lower configured cap cannot skip records or stop us before the final page.
+// Supabase caps each response. Delegate to the shared range pagination helper
+// while preserving { data, error } contract for callers in needle actions.
 async function fetchAllNeedleRows(
   fetchPage: (from: number, to: number) => PromiseLike<{ data: any[] | null; error: any }>
 ): Promise<{ data: any[] | null; error: any }> {
-  const rows: any[] = []
-  const pageSize = 1000
-  while (true) {
-    const { data, error } = await fetchPage(rows.length, rows.length + pageSize - 1)
-    if (error) return { data: null, error }
-    if (!data?.length) return { data: rows, error: null }
-    rows.push(...data)
+  try {
+    const rows = await sharedFetchAllRowsPaginated<any>(
+      () => ({
+        range: (from: number, to: number) => fetchPage(from, to),
+      }),
+      500
+    )
+    return { data: rows, error: null }
+  } catch (error) {
+    return { data: null, error }
   }
 }
 
@@ -372,21 +376,23 @@ export async function toggleNeedleFloorAction(params: {
     // Fetch updated floor assignments for this item and entry_type
     const query = admin.from(catalog.assignments).select('floor_id').eq('needle_item_id', item_id)
     if (needle_group === 'needle') {
-      try {
-        const { data: typedData, error: typedErr } = await query.eq('entry_type', entry_type)
-        if (!typedErr && typedData) {
-          return {
-            success: true,
-            data: { floor_ids: typedData.map((a: any) => a.floor_id), entry_type },
-          }
+      const { data: typedData, error: typedErr } = await query.eq('entry_type', entry_type)
+      if (!typedErr && typedData) {
+        return {
+          success: true,
+          data: { floor_ids: typedData.map((a: any) => a.floor_id), entry_type },
         }
-      } catch {}
+      }
+      if (typedErr && !(typedErr.code === '42703' || typedErr.message?.includes('entry_type'))) {
+        throw typedErr
+      }
     }
 
-    const { data: updatedAssignments } = await admin
+    const { data: updatedAssignments, error: updAssignErr } = await admin
       .from(catalog.assignments)
       .select('floor_id')
       .eq('needle_item_id', item_id)
+    if (updAssignErr) throw updAssignErr
 
     const floorIds = (updatedAssignments || []).map((a: any) => a.floor_id)
 
@@ -437,14 +443,16 @@ export async function bulkSetNeedleFloorsAction(params: {
   try {
     if (needle_group === 'needle') {
       let rpcSucceeded = false
-      try {
-        const { error: rpcErr } = await admin.rpc(catalog.setFloorsRpc, {
-          p_item_id: item_id,
-          p_floor_ids: distinctIds,
-          p_entry_type: entry_type,
-        })
-        if (!rpcErr) rpcSucceeded = true
-      } catch {}
+      const { error: rpcErr } = await admin.rpc(catalog.setFloorsRpc, {
+        p_item_id: item_id,
+        p_floor_ids: distinctIds,
+        p_entry_type: entry_type,
+      })
+      if (!rpcErr) {
+        rpcSucceeded = true
+      } else if (!(rpcErr.code === '42883' || rpcErr.code === 'PGRST202' || rpcErr.code === '42703' || rpcErr.message?.includes('entry_type'))) {
+        throw rpcErr
+      }
 
       if (!rpcSucceeded) {
         // Direct transactional update
@@ -470,12 +478,18 @@ export async function bulkSetNeedleFloorsAction(params: {
             entry_type,
           }))
           const { error: insErr } = await admin.from(catalog.assignments).insert(toInsert)
-          if (insErr && (insErr.code === '42703' || insErr.message?.includes('entry_type'))) {
-            // Fallback without entry_type
-            await admin.from(catalog.assignments).delete().eq('needle_item_id', item_id)
-            await admin.from(catalog.assignments).insert(
-              distinctIds.map((fId) => ({ needle_item_id: item_id, floor_id: fId }))
-            )
+          if (insErr) {
+            if (insErr.code === '42703' || insErr.message?.includes('entry_type')) {
+              // Fallback without entry_type
+              const { error: fbDel2Err } = await admin.from(catalog.assignments).delete().eq('needle_item_id', item_id)
+              if (fbDel2Err) throw fbDel2Err
+              const { error: fbInsErr } = await admin.from(catalog.assignments).insert(
+                distinctIds.map((fId) => ({ needle_item_id: item_id, floor_id: fId }))
+              )
+              if (fbInsErr) throw fbInsErr
+            } else {
+              throw insErr
+            }
           }
         }
       }

@@ -4,8 +4,8 @@ import { PERMISSIONS } from '@/lib/permissions/keys'
 import { getDashboardDataWithReports } from '@/lib/dashboard/dashboard-data-service'
 import { fetchAllRowsPaginated } from '@/lib/reports/daily-report-service'
 import { loadOrganogramData } from '@/lib/organogram/server'
+import { buildDigitalDisplayOrganogramView } from '@/lib/organogram/display-view'
 import { parseTransferNotes } from '@/lib/transfers/transfer-helpers'
-import type { OrganogramTreeNode } from '@/lib/organogram/types'
 import type { DashboardData } from '@/lib/dashboard/dashboard-types'
 import type {
   CurrentUser,
@@ -16,16 +16,16 @@ import type {
 import type {
   DigitalDisplayBnrOverview,
   DigitalDisplayDataPayload,
-  DigitalDisplayEmployeeProfile,
   DigitalDisplayFloorBnrItem,
   DigitalDisplayOrganogramData,
-  DigitalDisplayOrganogramNode,
   DigitalDisplaySettings,
   DigitalDisplayStockAlerts,
   DigitalDisplayTopDeliveryFloor,
   DigitalDisplayTransferOverview,
   DigitalDisplayZeroStockFloorSummary,
 } from './display-types'
+
+export { buildDigitalDisplayOrganogramView }
 import {
   ALL_DIGITAL_DISPLAY_SETTING_KEYS,
   extractDigitalDisplaySettings,
@@ -503,92 +503,21 @@ export function buildDigitalDisplayStockAlerts(params: {
   }
 }
 
-const DEPT_HEAD_REGEX = /department\s*head|dept\.?\s*head|head\s*of\s*(department|mcd)/i
-const SECTION_HEAD_REGEX = /section\s*head|head\s*of\s*section/i
+// Organogram display sanitization moved to '@/lib/organogram/display-view' and re-exported above.
 
-/**
- * Sanitizes existing Organogram tree strictly for TV presentation:
- * strips employee_id cleanly and dynamically resolves Department Head and Section Head nodes.
- */
-export function buildDigitalDisplayOrganogramView(
-  payload: Awaited<ReturnType<typeof loadOrganogramData>>['payload']
-): DigitalDisplayOrganogramData {
-  const flattenNodes: Array<{
-    node: OrganogramTreeNode
-    employees: DigitalDisplayEmployeeProfile[]
-  }> = []
-
-  const convertNode = (node: OrganogramTreeNode): DigitalDisplayOrganogramNode => {
-    const cleanEmployees: DigitalDisplayEmployeeProfile[] = node.employees.map((emp) => ({
-      id: emp.id,
-      name: emp.name,
-      role_id: emp.role_id,
-      designation_name: emp.designation_name,
-      avatar_url: emp.avatar_url,
-      roleLabel: node.displayLabel,
-    }))
-
-    flattenNodes.push({ node, employees: cleanEmployees })
-
-    return {
-      roleId: node.roleId,
-      roleName: node.roleName,
-      displayLabel: node.displayLabel,
-      parentRoleId: node.parentRoleId,
-      displayOrder: node.displayOrder,
-      level: node.level,
-      employees: cleanEmployees,
-      children: node.children.map(convertNode),
-    }
-  }
-
-  const roots = payload.tree.roots.map(convertNode)
-
-  // Match Department Head by configured label/roleName first, then fallback to root node(s)
-  const deptMatch = flattenNodes.filter(
-    ({ node }) => DEPT_HEAD_REGEX.test(node.displayLabel) || DEPT_HEAD_REGEX.test(node.roleName)
-  )
-  const deptSource =
-    deptMatch.length > 0 ? deptMatch : flattenNodes.filter(({ node }) => node.level === 0)
-
-  // Match Section Head by configured label/roleName first, then fallback to level 1 nodes
-  const sectMatch = flattenNodes.filter(
-    ({ node }) =>
-      SECTION_HEAD_REGEX.test(node.displayLabel) || SECTION_HEAD_REGEX.test(node.roleName)
-  )
-  const deptRoleIds = new Set(deptSource.map((d) => d.node.roleId))
-  const sectSource =
-    sectMatch.length > 0
-      ? sectMatch
-      : flattenNodes.filter(
-          ({ node }) => node.level === 1 && !deptRoleIds.has(node.roleId)
-        )
-
-  const departmentHeads = deptSource.flatMap((item) => item.employees)
-  const sectionHeads = sectSource.flatMap((item) => item.employees)
-
-  return {
-    general: {
-      ...payload.general,
-      showEmployeeId: false, // Strict TV privacy override
-    },
-    departmentHeads,
-    sectionHeads,
-    departmentHeadLabel: deptSource[0]?.node.displayLabel || null,
-    sectionHeadLabel: sectSource[0]?.node.displayLabel || null,
-    roots,
-    totalVisibleRoles: payload.tree.totalVisibleRoles,
-    totalVisibleEmployees: payload.tree.totalVisibleEmployees,
-    generatedAt: payload.generatedAt,
-  }
+export interface LoadDigitalDisplayDataOptions {
+  includeOrganogram?: boolean
 }
 
 /**
- * Coordinates one authoritative pass loading all shared data for all 4 Digital Display screens.
+ * Coordinates one authoritative pass loading shared statistical data for Digital Display.
+ * Organogram loading is decoupled (default false) so hourly stats refreshes never query Organogram tables.
  */
 export async function loadDigitalDisplayData(
-  actor: CurrentUser
+  actor: CurrentUser,
+  options: LoadDigitalDisplayDataOptions = {}
 ): Promise<DigitalDisplayDataPayload> {
+  const { includeOrganogram = false } = options
   const admin = getAdminClient()
   const settings = await getDigitalDisplaySettings()
   const { date, month, year, monthLabel } = getDhakaBusinessDateParts()
@@ -640,7 +569,7 @@ export async function loadDigitalDisplayData(
         targetCategories: allowedCategories,
         floors,
       }),
-      settings.showOrganogram
+      includeOrganogram && settings.showOrganogram
         ? loadOrganogramData()
             .then(({ payload }) => ({
               data: buildDigitalDisplayOrganogramView(payload),

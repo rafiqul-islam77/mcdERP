@@ -2,6 +2,7 @@ import { requireActiveAccount } from '@/lib/auth'
 import { requirePermission } from '@/lib/permissions'
 import { getAuthorizedContextAction } from '@/app/actions/daily-entry'
 import { DashboardClient } from '@/components/dashboard/dashboard-client'
+import { getDhakaTodayStr } from '@/lib/date/dhaka'
 
 export const metadata = {
   title: 'Dashboard | GMS MCD ERP',
@@ -18,14 +19,16 @@ export default async function DashboardPage() {
   const allowedCategories =
     contextRes.success && contextRes.data ? contextRes.data.allowedCategories : []
 
-  // Default to current business date
-  const today = new Date().toISOString().slice(0, 10)
+  // Default to current business date in Asia/Dhaka
+  const today = getDhakaTodayStr()
 
   return (
     <DashboardClient
       initialFloors={initialFloors}
       allowedCategories={allowedCategories}
       initialDate={today}
+      userId={user.profile.id}
+      isSiteAdmin={user.isSiteAdmin}
     />
   )
 }

@@ -3,11 +3,9 @@ import {
   Calendar,
   Layers,
   MapPin,
-  RefreshCw,
   Clock,
   PackageCheck,
 } from 'lucide-react'
-import { Button } from '@/components/ui/button'
 import { AppLogo } from '@/components/common/AppLogo'
 import type { DailyEntryCategory, Floor } from '@/types'
 import type {
@@ -40,7 +38,6 @@ interface DashboardFiltersProps {
   onGroupChange: (group: DashboardGroupKey) => void
   normalSubCategory: NormalSubCategoryFilter
   onNormalSubCategoryChange: (sub: NormalSubCategoryFilter) => void
-  onRefresh: () => void
   loading: boolean
   allAuthorizedFloors: Floor[]
   authorizedCategories: DailyEntryCategory[]
@@ -53,7 +50,6 @@ export function DashboardFiltersBar({
   onGroupChange,
   normalSubCategory,
   onNormalSubCategoryChange,
-  onRefresh,
   loading,
   allAuthorizedFloors,
   authorizedCategories,
@@ -157,17 +153,6 @@ export function DashboardFiltersBar({
               </button>
             )}
           </div>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onRefresh}
-            disabled={loading}
-            className="text-xs font-semibold gap-1.5 h-8 border-brand/30 text-brand hover:bg-brand/10 ml-auto sm:ml-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
-          </Button>
         </div>
       </div>
 

@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getCurrentUserFull } from '@/lib/auth'
+import { getActiveApiActor } from '@/lib/auth'
 import { getDailyStockReportDataAction } from '@/app/actions/reports'
 import { generateDailyStockReportWorkbook } from '@/lib/reports/excel-stock-report'
+import { canExportDailyCategory } from '@/lib/permissions/report-export'
+import { getDhakaTodayStr } from '@/lib/date/dhaka'
 import type { DailyEntryCategory } from '@/types'
 
 export async function GET(request: NextRequest) {
-  const user = await getCurrentUserFull()
+  const user = await getActiveApiActor()
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -28,8 +30,9 @@ export async function GET(request: NextRequest) {
   }
 
   const { searchParams } = new URL(request.url)
-  const date = searchParams.get('date') || new Date().toISOString().slice(0, 10)
+  const date = searchParams.get('date') || getDhakaTodayStr()
   const floorIdsParam = searchParams.get('floorIds') || 'all'
+  const explicitCategories = searchParams.has('categories')
   const categoriesParam = searchParams.get('categories') || 'RUNNING,NEW,IDLE'
 
   const requestedFloorIds =
@@ -45,11 +48,31 @@ export async function GET(request: NextRequest) {
     .map((c) => c.trim().toUpperCase())
     .filter((c): c is DailyEntryCategory => ['RUNNING', 'NEW', 'IDLE'].includes(c as any))
 
+  const unauthorizedCategories = requestedCategories.filter(
+    (c) => !canExportDailyCategory(user, c, { allowStudio: true, includeStockExcel: true })
+  )
+  if (explicitCategories && unauthorizedCategories.length > 0) {
+    return NextResponse.json(
+      { error: `Forbidden: Category export permission denied (${unauthorizedCategories.join(', ')})` },
+      { status: 403 }
+    )
+  }
+
+  const permittedCategories = requestedCategories.filter((c) =>
+    canExportDailyCategory(user, c, { allowStudio: true, includeStockExcel: true })
+  )
+  if (permittedCategories.length === 0) {
+    return NextResponse.json(
+      { error: 'Forbidden: No permitted categories for closing stock export' },
+      { status: 403 }
+    )
+  }
+
   // Fetch stock report datasets
   const stockDataRes = await getDailyStockReportDataAction({
     date,
     floorIds: requestedFloorIds,
-    categories: requestedCategories.length > 0 ? requestedCategories : undefined,
+    categories: permittedCategories,
   })
   if (!stockDataRes.success || !stockDataRes.data) {
     return NextResponse.json(

@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { AlertCircle, ArrowRightLeft, Calendar, Layers, WifiOff } from 'lucide-react'
+import { computeAvailableStockForDelivery } from '@/lib/stock/calculation'
 import type { DailyEntryRowItem } from '@/types'
 
 const EDITABLE_FIELDS = ['received', 'delivery', 'bnr'] as const
@@ -124,10 +125,13 @@ export function DailyEntryTable({
               localEdits[needleItemId]?.received !== undefined
                 ? (localEdits[needleItemId].received === '' ? 0 : Number(localEdits[needleItemId].received))
                 : (row.received || 0)
-            const availableStock = Math.max(
-              0,
-              (row.previous || 0) + (effectiveRcvd || 0) + (row.transfer_in || 0) - (row.transfer_out || 0)
-            )
+            const availableStock = computeAvailableStockForDelivery({
+              previous: row.previous,
+              received: effectiveRcvd,
+              transfer_in: row.transfer_in,
+              transfer_out: row.transfer_out,
+              adjustment: row.adjustment,
+            })
 
             if (valNum > availableStock) {
               showValidationError(
@@ -510,7 +514,13 @@ export function DailyEntryTable({
                       className="mt-0.5 block w-full text-center text-[7.5px] sm:text-[8.5px] font-sans text-rose-600 dark:text-rose-400 font-bold truncate leading-tight"
                       title={validationError.message}
                     >
-                      Max: {Math.max(0, (row.previous || 0) + (row.received || 0) + (row.transfer_in || 0) - (row.transfer_out || 0))}
+                      Max: {computeAvailableStockForDelivery({
+                        previous: row.previous,
+                        received: row.received,
+                        transfer_in: row.transfer_in,
+                        transfer_out: row.transfer_out,
+                        adjustment: row.adjustment,
+                      })}
                     </span>
                   )}
                   {(row.transfer_out > 0 || row.transfer_in > 0) && (

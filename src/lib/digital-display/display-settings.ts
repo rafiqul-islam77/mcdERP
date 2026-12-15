@@ -280,55 +280,7 @@ export function validateDigitalDisplaySettingsInput(
   }
 }
 
-export const BANGLADESH_TIMEZONE = 'Asia/Dhaka'
-
-const DHAKA_MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-]
-
-/**
- * Computes exact Bangladesh (Asia/Dhaka) business date, month, and year cleanly
- * independent of the host/server OS timezone.
- */
-export function getDhakaBusinessDateParts(referenceDate: Date = new Date()): {
-  date: string
-  year: number
-  month: number
-  day: number
-  monthLabel: string
-} {
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: BANGLADESH_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  })
-
-  const parts = formatter.formatToParts(referenceDate)
-  const yearStr = parts.find((p) => p.type === 'year')?.value ?? '2026'
-  const monthStr = parts.find((p) => p.type === 'month')?.value ?? '01'
-  const dayStr = parts.find((p) => p.type === 'day')?.value ?? '01'
-
-  const year = parseInt(yearStr, 10)
-  const month = parseInt(monthStr, 10)
-  const day = parseInt(dayStr, 10)
-
-  return {
-    date: `${yearStr}-${monthStr}-${dayStr}`,
-    year,
-    month,
-    day,
-    monthLabel: `${DHAKA_MONTH_NAMES[Math.max(0, month - 1)] || 'January'} ${year}`,
-  }
-}
+export {
+  BANGLADESH_TIMEZONE,
+  getDhakaBusinessDateParts,
+} from '@/lib/date/dhaka'

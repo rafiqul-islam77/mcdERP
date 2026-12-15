@@ -41,7 +41,7 @@ export interface Profile {
 
 export interface ProfileWithRelations extends Profile {
   designations: Pick<Designation, 'id' | 'name' | 'code'> | null
-  roles: Pick<Role, 'id' | 'name' | 'is_system'> | null
+  roles: Pick<Role, 'id' | 'name' | 'is_system' | 'active'> | null
   floors: Pick<Floor, 'id' | 'name' | 'code'> | null
   assigned_floors?: Pick<Floor, 'id' | 'name' | 'code'>[]
 }
@@ -373,6 +373,7 @@ export interface DailyEntryRowItem {
   req_no: string | null
   transfer_in: number
   transfer_out: number
+  adjustment?: number
   last_transfer_note?: string | null
   is_stock_known?: boolean
 }

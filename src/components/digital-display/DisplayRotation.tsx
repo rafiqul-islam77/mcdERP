@@ -4,20 +4,39 @@ import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Tv, ShieldAlert, LayoutDashboard, RefreshCw } from 'lucide-react'
-import type { DigitalDisplayDataPayload } from '@/lib/digital-display/display-types'
+import type {
+  DigitalDisplayDataPayload,
+  DigitalDisplayOrganogramData,
+} from '@/lib/digital-display/display-types'
+import { getDhakaTodayStr } from '@/lib/date/dhaka'
+import {
+  DIGITAL_DISPLAY_STATS_REFRESH_MS,
+  ORGANOGRAM_DAILY_CHECK_INTERVAL_MS,
+  isHourlyRefreshDue,
+  isOrganogramDailyRefreshDue,
+} from '@/lib/refresh/policies'
+import {
+  readOrganogramCache,
+  writeOrganogramCache,
+} from '@/lib/offline/phase3-cache-db'
 import { DisplayLayout, getDisplayThemeTokens } from './DisplayLayout'
 import { DisplayHeader, type DisplayScreenMeta } from './DisplayHeader'
 import { LiveOperationsScreen } from './LiveOperationsScreen'
 import { StockMonitoringScreen } from './StockMonitoringScreen'
 import { PerformanceAlertsScreen } from './PerformanceAlertsScreen'
 import { LeadershipOrganogramScreen } from './LeadershipOrganogramScreen'
-import { useDigitalDisplayRealtime } from './use-digital-display-realtime'
 
 interface DisplayRotationProps {
   initialPayload: DigitalDisplayDataPayload
+  userId: string
+  permissionScope: string
 }
 
-export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
+export function DisplayRotation({
+  initialPayload,
+  userId,
+  permissionScope,
+}: DisplayRotationProps) {
   const router = useRouter()
   const [payload, setPayload] = React.useState<DigitalDisplayDataPayload>(initialPayload)
   const [slideState, setSlideState] = React.useState<{
@@ -32,18 +51,28 @@ export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
   const [isPaused, setIsPaused] = React.useState<boolean>(false)
   const [isOnline, setIsOnline] = React.useState<boolean>(true)
   const [isRefreshing, setIsRefreshing] = React.useState<boolean>(false)
+  const [isOrganogramRefreshing, setIsOrganogramRefreshing] = React.useState<boolean>(false)
   const [isFullscreen, setIsFullscreen] = React.useState<boolean>(false)
   const [accessError, setAccessError] = React.useState<string | null>(null)
 
   const inFlightRef = React.useRef<boolean>(false)
+  const organogramInFlightRef = React.useRef<boolean>(false)
   const mountedRef = React.useRef<boolean>(true)
   const abortRef = React.useRef<AbortController | null>(null)
+  const organogramAbortRef = React.useRef<AbortController | null>(null)
+  const lastStatsRefreshedAtRef = React.useRef<number>(
+    Date.parse(initialPayload.refreshedAt) || Date.now()
+  )
+  const organogramBusinessDateRef = React.useRef<string | null>(
+    initialPayload.organogram ? getDhakaTodayStr() : null
+  )
 
   React.useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
       abortRef.current?.abort()
+      organogramAbortRef.current?.abort()
     }
   }, [])
 
@@ -198,9 +227,16 @@ export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
         return
       }
 
+      const nextStats = json.data as DigitalDisplayDataPayload
+      lastStatsRefreshedAtRef.current = Date.now()
       if (mountedRef.current) {
         setAccessError(null)
-        setPayload(json.data as DigitalDisplayDataPayload)
+        setPayload((prev) => ({
+          ...nextStats,
+          // Preserve independently cached Organogram state during statistical refreshes
+          organogram: prev.organogram,
+          organogramError: prev.organogramError,
+        }))
         setIsOnline(true)
       }
     } catch (err: unknown) {
@@ -215,14 +251,145 @@ export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
     }
   }, [router])
 
-  // Periodic Fallback Reconciliation (Default: 60s)
+  const refreshOrganogram = React.useCallback(async () => {
+    if (organogramInFlightRef.current) return
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (mountedRef.current) setIsOnline(false)
+      return
+    }
+
+    organogramInFlightRef.current = true
+    if (mountedRef.current) setIsOrganogramRefreshing(true)
+
+    const controller = new AbortController()
+    organogramAbortRef.current = controller
+
+    try {
+      const res = await fetch('/api/organogram?scope=display', {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+
+      if (res.status === 401) {
+        router.replace('/login?redirectTo=/digital-display')
+        return
+      }
+
+      if (res.status === 403) {
+        const json = await res.json().catch(() => null)
+        if (mountedRef.current) {
+          setPayload((prev) => ({
+            ...prev,
+            organogramError:
+              json?.error || 'Unauthorized to load Organogram display data.',
+          }))
+        }
+        return
+      }
+
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json?.success || !json?.data) {
+        if (mountedRef.current) {
+          setPayload((prev) => ({
+            ...prev,
+            organogramError:
+              prev.organogram
+                ? null
+                : json?.error || 'Unable to load Organogram data.',
+          }))
+        }
+        return
+      }
+
+      const nextOrganogram = json.data as DigitalDisplayOrganogramData
+      const todayDhaka = getDhakaTodayStr()
+      organogramBusinessDateRef.current = todayDhaka
+
+      await writeOrganogramCache({
+        userId,
+        scope: 'display',
+        permissionScope,
+        businessDate: todayDhaka,
+        generatedAt: nextOrganogram.generatedAt,
+        payload: nextOrganogram,
+      })
+
+      if (mountedRef.current) {
+        setPayload((prev) => ({
+          ...prev,
+          organogram: nextOrganogram,
+          organogramError: null,
+        }))
+        setIsOnline(true)
+      }
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') return
+      if (mountedRef.current) {
+        setIsOnline(false)
+      }
+    } finally {
+      organogramInFlightRef.current = false
+      if (organogramAbortRef.current === controller) {
+        organogramAbortRef.current = null
+      }
+      if (mountedRef.current) setIsOrganogramRefreshing(false)
+    }
+  }, [router, userId, permissionScope])
+
+  // Hourly Statistical Background Refresh (Phase 3 Policy: strictly 60 minutes, no operating-hour limits)
   React.useEffect(() => {
-    const intervalMs = Math.max(15, payload.settings.refreshInterval) * 1000
     const id = setInterval(() => {
-      void refreshPayload()
-    }, intervalMs)
+      if (isHourlyRefreshDue(lastStatsRefreshedAtRef.current, Date.now(), DIGITAL_DISPLAY_STATS_REFRESH_MS)) {
+        void refreshPayload()
+      }
+    }, DIGITAL_DISPLAY_STATS_REFRESH_MS)
     return () => clearInterval(id)
-  }, [payload.settings.refreshInterval, refreshPayload])
+  }, [refreshPayload])
+
+  // Independent Daily Organogram Hydration & Midnight Asia/Dhaka Rollover Check
+  React.useEffect(() => {
+    if (!payload.enabled || !payload.settings.showOrganogram) return
+    let cancelled = false
+
+    async function hydrateDailyOrganogram() {
+      const cached = await readOrganogramCache<DigitalDisplayOrganogramData>({
+        userId,
+        scope: 'display',
+        permissionScope,
+      })
+
+      if (cancelled || !mountedRef.current) return
+
+      if (cached) {
+        organogramBusinessDateRef.current = cached.entry.businessDate
+        setPayload((prev) => ({
+          ...prev,
+          organogram: cached.entry.payload,
+          organogramError: null,
+        }))
+        if (!cached.isSameBusinessDay) {
+          void refreshOrganogram()
+        }
+        return
+      }
+
+      await refreshOrganogram()
+    }
+
+    void hydrateDailyOrganogram()
+
+    const dailyCheckId = setInterval(() => {
+      if (isOrganogramDailyRefreshDue(organogramBusinessDateRef.current)) {
+        void refreshOrganogram()
+      }
+    }, ORGANOGRAM_DAILY_CHECK_INTERVAL_MS)
+
+    return () => {
+      cancelled = true
+      clearInterval(dailyCheckId)
+    }
+  }, [payload.enabled, payload.settings.showOrganogram, userId, permissionScope, refreshOrganogram])
 
   // Browser Offline / Online Listeners + BroadcastChannel Instant Settings Sync
   React.useEffect(() => {
@@ -232,7 +399,18 @@ export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
 
     const handleOffline = () => setIsOnline(false)
     const handleOnline = () => {
-      void refreshPayload()
+      setIsOnline(true)
+      // Avoid network flicker storms: refresh stats or organogram only if their window is actually due
+      if (isHourlyRefreshDue(lastStatsRefreshedAtRef.current, Date.now(), DIGITAL_DISPLAY_STATS_REFRESH_MS)) {
+        void refreshPayload()
+      }
+      if (
+        payload.enabled &&
+        payload.settings.showOrganogram &&
+        isOrganogramDailyRefreshDue(organogramBusinessDateRef.current)
+      ) {
+        void refreshOrganogram()
+      }
     }
 
     window.addEventListener('offline', handleOffline)
@@ -242,10 +420,11 @@ export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
     try {
       bc = new BroadcastChannel('gms-erp-system-settings')
       bc.onmessage = (ev) => {
-        if (
+        if (ev?.data?.type === 'organogram-settings-updated') {
+          void refreshOrganogram()
+        } else if (
           ev?.data?.type === 'digital-display-settings-updated' ||
-          ev?.data?.type === 'dashboard-general-updated' ||
-          ev?.data?.type === 'organogram-settings-updated'
+          ev?.data?.type === 'dashboard-general-updated'
         ) {
           void refreshPayload()
         }
@@ -265,27 +444,7 @@ export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
       document.removeEventListener('fullscreenchange', handleFsChange)
       bc?.close()
     }
-  }, [refreshPayload])
-
-  // Shared Single-Channel Supabase Realtime Subscription
-  useDigitalDisplayRealtime({
-    enabled: true,
-    onInventoryChange: () => {
-      void refreshPayload()
-    },
-    onSettingsChange: () => {
-      void refreshPayload()
-    },
-    onOrganogramChange: () => {
-      void refreshPayload()
-    },
-    onConnectionHealthChange: (health) => {
-      if (health === 'disconnected') {
-        void refreshPayload()
-      }
-    },
-    inventoryDebounceMs: 3000,
-  })
+  }, [payload.enabled, payload.settings.showOrganogram, refreshPayload, refreshOrganogram])
 
   const toggleFullscreen = React.useCallback(async () => {
     try {
@@ -340,6 +499,9 @@ export function DisplayRotation({ initialPayload }: DisplayRotationProps) {
         onNextScreen={() => goToAdjacentScreen(1)}
         onTogglePause={() => setIsPaused((p) => !p)}
         onManualRefresh={() => void refreshPayload()}
+        showOrganogramRefresh={payload.enabled && payload.settings.showOrganogram}
+        isOrganogramRefreshing={isOrganogramRefreshing}
+        onRefreshOrganogram={() => void refreshOrganogram()}
         onToggleFullscreen={() => void toggleFullscreen()}
       />
 

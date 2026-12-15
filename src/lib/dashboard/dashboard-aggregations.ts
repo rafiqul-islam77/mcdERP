@@ -3,6 +3,7 @@ import type {
   DailyReportData,
   MonthlyReportData,
 } from '@/types'
+import { shiftIsoDate } from '@/lib/date/dhaka'
 import type {
   CategoryFloorActivity,
   CategoryFloorStock,
@@ -320,10 +321,8 @@ export function extractNonMovingItems(params: {
 } {
   const { dailyReports, itemLastMovementMap, selectedDate } = params
 
-  const selDateObj = new Date(selectedDate)
-  const twoMonthsAgoObj = new Date(selDateObj)
-  twoMonthsAgoObj.setDate(twoMonthsAgoObj.getDate() - 60)
-  const cutoffDateStr = twoMonthsAgoObj.toISOString().slice(0, 10)
+  const cutoffDateStr = shiftIsoDate(selectedDate, -60)
+  const selDateObj = new Date(`${selectedDate}T00:00:00Z`)
 
   const nonMovingItems: NonMovingNeedleItem[] = []
   const floorCountMap = new Map<string, { floorName: string; count: number }>()
@@ -350,7 +349,7 @@ export function extractNonMovingItems(params: {
       if (isNonMoving) {
         let daysWithoutMovement = 60
         if (lastDate) {
-          const lastDateObj = new Date(lastDate)
+          const lastDateObj = new Date(`${lastDate}T00:00:00Z`)
           const diffMs = selDateObj.getTime() - lastDateObj.getTime()
           daysWithoutMovement = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)))
         } else if (firstDate) {

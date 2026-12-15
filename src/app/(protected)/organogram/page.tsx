@@ -2,7 +2,6 @@ import type { Metadata } from 'next'
 import { requireActiveAccount } from '@/lib/auth'
 import { hasPermission, requirePermission } from '@/lib/permissions'
 import { PERMISSIONS } from '@/lib/permissions/keys'
-import { loadOrganogramData } from '@/lib/organogram/server'
 import { OrganogramPageClient } from '@/components/organogram/organogram-page-client'
 
 export const dynamic = 'force-dynamic'
@@ -18,12 +17,15 @@ export default async function OrganogramPage() {
     await requirePermission(user.profile.id, PERMISSIONS.ORGANOGRAM.VIEW)
   }
 
-  const [{ payload }, canViewSettings] = await Promise.all([
-    loadOrganogramData(),
-    user.isSiteAdmin
-      ? Promise.resolve(true)
-      : hasPermission(user.profile.id, PERMISSIONS.ADMIN.SETTINGS.VIEW),
-  ])
+  const canViewSettings = user.isSiteAdmin
+    ? true
+    : await hasPermission(user.profile.id, PERMISSIONS.ADMIN.SETTINGS.VIEW)
 
-  return <OrganogramPageClient initialData={payload} canAccessSettings={canViewSettings} />
+  return (
+    <OrganogramPageClient
+      userId={user.profile.id}
+      permissionScope={user.isSiteAdmin ? 'admin' : 'viewer'}
+      canAccessSettings={canViewSettings}
+    />
+  )
 }

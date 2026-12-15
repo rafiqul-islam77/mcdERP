@@ -925,8 +925,8 @@ export async function saveSheetSnapshotToCache(params: {
           delivery: row.delivery,
           transfer_in: row.transfer_in,
           transfer_out: row.transfer_out,
-          adjustment_in: 0,
-          adjustment_out: 0,
+          adjustment_in: (row.adjustment ?? 0) > 0 ? row.adjustment! : 0,
+          adjustment_out: (row.adjustment ?? 0) < 0 ? Math.abs(row.adjustment!) : 0,
           present: row.present,
           bnr: row.bnr,
           req_no: row.req_no,
@@ -1691,6 +1691,7 @@ export async function getCachedNeedleSheet(params: {
                   let bnr: number | undefined
                   let trfIn: number | undefined
                   let trfOut: number | undefined
+                  let adj: number | undefined
                   let reqNo: string | null | undefined
                   let note: string | null = null
 
@@ -1720,6 +1721,7 @@ export async function getCachedNeedleSheet(params: {
                     if (bnr === undefined) bnr = snap.bnr
                     if (trfIn === undefined) trfIn = snap.transfer_in
                     if (trfOut === undefined) trfOut = snap.transfer_out
+                    if (adj === undefined) adj = (snap.adjustment_in ?? 0) - (snap.adjustment_out ?? 0)
                     if (reqNo === undefined) reqNo = snap.req_no
                     note = snap.last_transfer_note || null
                   }
@@ -1734,6 +1736,7 @@ export async function getCachedNeedleSheet(params: {
                       if (bnr === undefined) bnr = snapRow.bnr
                       if (trfIn === undefined) trfIn = snapRow.transfer_in
                       if (trfOut === undefined) trfOut = snapRow.transfer_out
+                      if (adj === undefined) adj = snapRow.adjustment ?? 0
                       if (reqNo === undefined) reqNo = snapRow.req_no
                       note = snapRow.last_transfer_note || null
                     }
@@ -1756,6 +1759,11 @@ export async function getCachedNeedleSheet(params: {
                     if (trfOut === undefined) {
                       trfOut = dayMoves.filter((m) => m.transaction_type === 'TRANSFER_OUT').reduce((acc, m) => acc + m.quantity, 0)
                     }
+                    if (adj === undefined) {
+                      const adjIn = dayMoves.filter((m) => m.transaction_type === 'ADJUSTMENT_IN').reduce((acc, m) => acc + m.quantity, 0)
+                      const adjOut = dayMoves.filter((m) => m.transaction_type === 'ADJUSTMENT_OUT').reduce((acc, m) => acc + m.quantity, 0)
+                      adj = adjIn - adjOut
+                    }
                     if (reqNo === undefined) {
                       reqNo = dayMoves.find((m) => m.transaction_type === 'RECEIVE' && m.req_no)?.req_no
                     }
@@ -1766,7 +1774,8 @@ export async function getCachedNeedleSheet(params: {
                   const finalBnr = bnr ?? 0
                   const finalTrfIn = trfIn ?? 0
                   const finalTrfOut = trfOut ?? 0
-                  const delta = finalRcvd + finalTrfIn - finalDvld - finalTrfOut
+                  const finalAdj = adj ?? 0
+                  const delta = finalRcvd + finalTrfIn - finalDvld - finalTrfOut + finalAdj
 
                   return {
                     rcvd: finalRcvd,
@@ -1774,6 +1783,7 @@ export async function getCachedNeedleSheet(params: {
                     bnr: finalBnr,
                     trfIn: finalTrfIn,
                     trfOut: finalTrfOut,
+                    adj: finalAdj,
                     reqNo: reqNo || null,
                     note,
                     delta,
@@ -1798,6 +1808,7 @@ export async function getCachedNeedleSheet(params: {
                       req_no: snap.req_no,
                       transfer_in: snap.transfer_in,
                       transfer_out: snap.transfer_out,
+                      adjustment: (snap.adjustment_in ?? 0) - (snap.adjustment_out ?? 0),
                       last_transfer_note: snap.last_transfer_note,
                       is_stock_known: true,
                     }
@@ -1821,6 +1832,7 @@ export async function getCachedNeedleSheet(params: {
                       req_no: legRow.req_no,
                       transfer_in: legRow.transfer_in,
                       transfer_out: legRow.transfer_out,
+                      adjustment: legRow.adjustment ?? 0,
                       last_transfer_note: legRow.last_transfer_note,
                       is_stock_known: true,
                     }
@@ -1841,6 +1853,7 @@ export async function getCachedNeedleSheet(params: {
                     req_no: null,
                     transfer_in: 0,
                     transfer_out: 0,
+                    adjustment: 0,
                     last_transfer_note: null,
                     is_stock_known: false,
                   }
@@ -1901,7 +1914,7 @@ export async function getCachedNeedleSheet(params: {
 
                 const prev = runningBalance
                 const targetDay = resolveDayValues(params.date)
-                const present = prev + targetDay.rcvd + targetDay.trfIn - targetDay.dvld - targetDay.trfOut
+                const present = prev + targetDay.rcvd + targetDay.trfIn - targetDay.dvld - targetDay.trfOut + targetDay.adj
 
                 return {
                   needle_item_id: item.id,
@@ -1917,6 +1930,7 @@ export async function getCachedNeedleSheet(params: {
                   req_no: targetDay.reqNo,
                   transfer_in: targetDay.trfIn,
                   transfer_out: targetDay.trfOut,
+                  adjustment: targetDay.adj,
                   last_transfer_note: targetDay.note,
                   is_stock_known: true,
                 }

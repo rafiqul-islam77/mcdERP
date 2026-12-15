@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { createAuditLog } from '@/lib/audit'
+import { fetchAllRowsPaginated } from '@/lib/supabase/pagination'
 import { requireActiveAccount } from '@/lib/auth'
 import { hasPermission } from '@/lib/permissions'
 import { PERMISSIONS } from '@/lib/permissions/keys'
@@ -188,15 +189,15 @@ async function fetchFloorNeedleTransactions(
   floorId: string,
   needleItemId: string
 ): Promise<Array<{ transaction_date: string; transaction_type: string; quantity: number }>> {
-  const { data, error } = await admin
-    .from(tableName)
-    .select('transaction_date, transaction_type, quantity')
-    .eq('floor_id', floorId)
-    .eq('needle_item_id', needleItemId)
-    .order('transaction_date', { ascending: true })
-
-  if (error) throw error
-  return (data || []) as Array<{ transaction_date: string; transaction_type: string; quantity: number }>
+  return await fetchAllRowsPaginated<{ transaction_date: string; transaction_type: string; quantity: number }>(() =>
+    admin
+      .from(tableName)
+      .select('id, transaction_date, transaction_type, quantity')
+      .eq('floor_id', floorId)
+      .eq('needle_item_id', needleItemId)
+      .order('transaction_date', { ascending: true })
+      .order('id', { ascending: true })
+  )
 }
 
 /**
