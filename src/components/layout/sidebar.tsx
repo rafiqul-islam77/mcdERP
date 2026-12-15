@@ -272,6 +272,7 @@ export function Sidebar({
                 <Link
                   key={key}
                   href={targetHref}
+                  prefetch={false}
                   onClick={() => {
                     if (pathname !== targetHref) setNavigatingTo(targetHref)
                     onClose()
@@ -334,6 +335,7 @@ export function Sidebar({
                           <Link
                             key={child.href}
                             href={child.href}
+                            prefetch={false}
                             onClick={() => {
                               if (pathname !== child.href) setNavigatingTo(child.href)
                               onClose()
@@ -365,6 +367,7 @@ export function Sidebar({
         <div className="p-3 border-t border-sidebar-border bg-slate-950/30 space-y-1">
           <Link
             href="/profile"
+            prefetch={false}
             onClick={onClose}
             className={`flex items-center gap-3 px-3 py-2 rounded-erp text-xs font-semibold transition-colors ${
               pathname === '/profile'
