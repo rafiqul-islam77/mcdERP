@@ -22,6 +22,8 @@ import {
 import type { CurrentUser } from '@/types'
 import { logoutAction } from '@/app/actions/auth'
 import { AppLogo } from '@/components/common/AppLogo'
+import { clearAnalyticsCache } from '@/lib/offline/phase3-cache-db'
+import { clearHeartbeatMeta } from '@/lib/refresh/policies'
 
 interface NavChild {
   label: string
@@ -382,7 +384,13 @@ export function Sidebar({
             </div>
           </Link>
 
-          <form action={logoutAction}>
+          <form
+            action={logoutAction}
+            onSubmit={() => {
+              clearHeartbeatMeta(user.id)
+              void clearAnalyticsCache()
+            }}
+          >
             <button
               type="submit"
               className="w-full flex items-center gap-3 px-3 py-2 rounded-erp text-xs font-semibold text-danger hover:bg-danger/10 transition-colors"

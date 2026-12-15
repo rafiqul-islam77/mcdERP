@@ -27,6 +27,8 @@ export default async function DashboardPage() {
       initialFloors={initialFloors}
       allowedCategories={allowedCategories}
       initialDate={today}
+      userId={user.profile.id}
+      isSiteAdmin={user.isSiteAdmin}
     />
   )
 }

@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
   Wifi,
   WifiOff,
+  Network,
 } from 'lucide-react'
 import { BANGLADESH_TIMEZONE } from '@/lib/digital-display/display-settings'
 import type { DigitalDisplayTheme } from '@/lib/digital-display/display-types'
@@ -44,6 +45,9 @@ interface DisplayHeaderProps {
   onNextScreen: () => void
   onTogglePause: () => void
   onManualRefresh: () => void
+  showOrganogramRefresh?: boolean
+  isOrganogramRefreshing?: boolean
+  onRefreshOrganogram?: () => void
   onToggleFullscreen: () => void
 }
 
@@ -101,6 +105,9 @@ export function DisplayHeader({
   onNextScreen,
   onTogglePause,
   onManualRefresh,
+  showOrganogramRefresh = false,
+  isOrganogramRefreshing = false,
+  onRefreshOrganogram,
   onToggleFullscreen,
 }: DisplayHeaderProps) {
   const tokens = getDisplayThemeTokens(theme)
@@ -247,13 +254,26 @@ export function DisplayHeader({
                 type="button"
                 onClick={onManualRefresh}
                 disabled={isRefreshing}
-                title="Refresh Display Data"
+                title="Refresh Display Statistics"
                 className="p-1.5 rounded-lg text-[#475569] hover:bg-white hover:text-[#17243B] hover:shadow-2xs transition-colors disabled:opacity-50"
               >
                 <RefreshCw
                   className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[#2563EB]' : ''}`}
                 />
               </button>
+              {showOrganogramRefresh && onRefreshOrganogram && (
+                <button
+                  type="button"
+                  onClick={onRefreshOrganogram}
+                  disabled={isOrganogramRefreshing}
+                  title="Refresh Organogram"
+                  className="p-1.5 rounded-lg text-[#475569] hover:bg-white hover:text-[#17243B] hover:shadow-2xs transition-colors disabled:opacity-50"
+                >
+                  <Network
+                    className={`w-4 h-4 ${isOrganogramRefreshing ? 'animate-pulse text-[#2563EB]' : ''}`}
+                  />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onToggleFullscreen}

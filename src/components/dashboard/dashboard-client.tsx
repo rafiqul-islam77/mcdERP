@@ -12,19 +12,26 @@ import {
   PackageCheck,
   ShieldAlert,
   Disc,
+  RefreshCw,
+  WifiOff,
+  Database,
 } from 'lucide-react'
 import type { DailyEntryCategory, Floor } from '@/types'
 import { getDhakaBusinessDateParts, getDhakaTodayStr } from '@/lib/date/dhaka'
+import { formatDhakaDateTimeLabel } from '@/lib/refresh/policies'
+import {
+  buildDashboardCacheKey,
+  buildDashboardScopeId,
+  readDashboardCache,
+  writeDashboardCache,
+} from '@/lib/offline/phase3-cache-db'
 import type {
   DashboardData,
   DashboardFilters,
   DashboardGroupKey,
   NormalSubCategoryFilter,
 } from '@/lib/dashboard/dashboard-types'
-import {
-  getDashboardDataAction,
-  getDashboardFacilityKpisAction,
-} from '@/app/actions/dashboard'
+import { getDashboardDataAction } from '@/app/actions/dashboard'
 import { DashboardFiltersBar } from './dashboard-filters'
 import {
   FacilityOverviewStrip,
@@ -45,18 +52,21 @@ import {
 import { StockDistributionChart } from './stock-distribution-chart'
 import { StockRadialChart } from './stock-radial-chart'
 import { NonMovingNeedleSection } from './non-moving-needle-section'
-import { useDashboardRealtime } from './use-dashboard-realtime'
 
 interface DashboardClientProps {
   initialFloors: Floor[]
   allowedCategories: DailyEntryCategory[]
   initialDate: string
+  userId: string
+  isSiteAdmin: boolean
 }
 
 export function DashboardClient({
   initialFloors,
   allowedCategories,
   initialDate,
+  userId,
+  isSiteAdmin,
 }: DashboardClientProps) {
   const [initYear, initMonth] = React.useMemo(() => {
     const parts = (initialDate || getDhakaTodayStr()).split('-')
@@ -88,86 +98,175 @@ export function DashboardClient({
     year: !isNaN(initYear) ? initYear : dhakaNow.year,
   })
 
+  const scopeId = React.useMemo(
+    () =>
+      buildDashboardScopeId({
+        isSiteAdmin,
+        floors: initialFloors,
+        allowedCategories,
+      }),
+    [isSiteAdmin, initialFloors, allowedCategories]
+  )
+
+  const currentFilterKey = React.useMemo(
+    () =>
+      buildDashboardCacheKey({
+        userId,
+        scopeId,
+        filters,
+      }),
+    [userId, scopeId, filters]
+  )
+
   const [dashboardData, setDashboardData] = React.useState<DashboardData | null>(null)
-  const [loading, setLoading] = React.useState<boolean>(true)
+  const [freshnessSource, setFreshnessSource] = React.useState<'none' | 'cache' | 'live'>('none')
+  const [lastUpdatedAt, setLastUpdatedAt] = React.useState<string | null>(null)
+  const [inFlightKeys, setInFlightKeys] = React.useState<string[]>([])
+  const [cacheHydrating, setCacheHydrating] = React.useState<boolean>(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [isOnline, setIsOnline] = React.useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  )
 
-  const loadDashboard = React.useCallback(async (currentFilters: DashboardFilters) => {
-    setLoading(true)
+  const latestViewKeyRef = React.useRef<string>(currentFilterKey)
+  latestViewKeyRef.current = currentFilterKey
+
+  const inFlightSetRef = React.useRef<Set<string>>(new Set())
+  const requestSeqRef = React.useRef<number>(0)
+  const latestReqByKeyRef = React.useRef<Map<string, number>>(new Map())
+
+  const loading = inFlightKeys.includes(currentFilterKey)
+
+  // Local online/offline indicator only — never auto-fetches on reconnect
+  React.useEffect(() => {
+    const syncOnlineStatus = () => {
+      setIsOnline(typeof navigator === 'undefined' ? true : navigator.onLine !== false)
+    }
+    syncOnlineStatus()
+    window.addEventListener('online', syncOnlineStatus)
+    window.addEventListener('offline', syncOnlineStatus)
+    return () => {
+      window.removeEventListener('online', syncOnlineStatus)
+      window.removeEventListener('offline', syncOnlineStatus)
+    }
+  }, [])
+
+  // Local IndexedDB hydration only when user opens Dashboard or changes filters (0 network requests)
+  React.useEffect(() => {
+    let cancelled = false
     setError(null)
+    setCacheHydrating(true)
 
-    try {
-      const res = await getDashboardDataAction(currentFilters)
-      if (!res.success || !res.data) {
-        setError(res.error || 'Failed to load dashboard data.')
-      } else {
-        setDashboardData(res.data)
-      }
-    } catch (err: any) {
-      setError(err.message || 'An unexpected network error occurred.')
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  const refreshFacilityKpis = React.useCallback(async () => {
-    try {
-      const res = await getDashboardFacilityKpisAction()
-      if (res.success && res.data) {
-        const nextKpis = res.data
-        setDashboardData((prev) =>
-          prev ? { ...prev, facilityKpis: nextKpis } : prev
-        )
-      }
-    } catch {
-      // Non-critical background sync
-    }
-  }, [])
-
-  React.useEffect(() => {
-    loadDashboard(filters)
-  }, [loadDashboard, filters])
-
-  // Sync facility KPIs instantly when saved from another tab or when returning to Dashboard tab
-  React.useEffect(() => {
-    let bc: BroadcastChannel | null = null
-    try {
-      bc = new BroadcastChannel('gms-erp-system-settings')
-      bc.onmessage = () => {
-        refreshFacilityKpis()
-      }
-    } catch {
-      // BroadcastChannel unavailable
-    }
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        refreshFacilityKpis()
-      }
-    }
-    document.addEventListener('visibilitychange', handleVisibility)
+    void readDashboardCache({ userId, scopeId, filters })
+      .then((cached) => {
+        if (cancelled || latestViewKeyRef.current !== currentFilterKey) return
+        if (cached) {
+          setDashboardData(cached.data)
+          setFreshnessSource('cache')
+          setLastUpdatedAt(cached.fetchedAt)
+        } else {
+          setDashboardData(null)
+          setFreshnessSource('none')
+          setLastUpdatedAt(null)
+        }
+      })
+      .finally(() => {
+        if (!cancelled && latestViewKeyRef.current === currentFilterKey) {
+          setCacheHydrating(false)
+        }
+      })
 
     return () => {
-      if (bc) bc.close()
-      document.removeEventListener('visibilitychange', handleVisibility)
+      cancelled = true
     }
-  }, [refreshFacilityKpis])
+  }, [userId, scopeId, filters, currentFilterKey])
 
-  useDashboardRealtime({
-    enabled: true,
-    onDataChange: () => {
-      loadDashboard(filters)
+  const loadDashboard = React.useCallback(
+    async (targetFilters: DashboardFilters) => {
+      const targetKey = buildDashboardCacheKey({
+        userId,
+        scopeId,
+        filters: targetFilters,
+      })
+
+      if (inFlightSetRef.current.has(targetKey)) {
+        return
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (latestViewKeyRef.current === targetKey) {
+          setError(
+            'You are currently offline. Cannot load fresh Dashboard data; any existing cached data remains preserved.'
+          )
+        }
+        return
+      }
+
+      requestSeqRef.current += 1
+      const reqId = requestSeqRef.current
+      latestReqByKeyRef.current.set(targetKey, reqId)
+
+      inFlightSetRef.current.add(targetKey)
+      setInFlightKeys((prev) => (prev.includes(targetKey) ? prev : [...prev, targetKey]))
+      if (latestViewKeyRef.current === targetKey) {
+        setError(null)
+      }
+
+      try {
+        const res = await getDashboardDataAction(targetFilters)
+        if (!res.success || !res.data) {
+          if (
+            latestViewKeyRef.current === targetKey &&
+            latestReqByKeyRef.current.get(targetKey) === reqId
+          ) {
+            setError(
+              res.error || 'Failed to load dashboard data. Any existing cached data has been preserved.'
+            )
+          }
+          return
+        }
+
+        const fetchedAt = new Date().toISOString()
+        await writeDashboardCache({
+          userId,
+          scopeId,
+          filters: targetFilters,
+          data: res.data,
+          fetchedAt,
+        })
+
+        // Apply to visible state ONLY if user has not switched to another filter key
+        if (
+          latestViewKeyRef.current === targetKey &&
+          latestReqByKeyRef.current.get(targetKey) === reqId
+        ) {
+          setDashboardData(res.data)
+          setFreshnessSource('live')
+          setLastUpdatedAt(fetchedAt)
+          setError(null)
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'An unexpected network error occurred.'
+        if (
+          latestViewKeyRef.current === targetKey &&
+          latestReqByKeyRef.current.get(targetKey) === reqId
+        ) {
+          setError(msg)
+        }
+      } finally {
+        inFlightSetRef.current.delete(targetKey)
+        setInFlightKeys((prev) => prev.filter((k) => k !== targetKey))
+      }
     },
-    onFacilitySettingsChange: refreshFacilityKpis,
-    debounceMs: 3000,
-  })
+    [userId, scopeId]
+  )
 
   const handleFilterChange = (newFilters: DashboardFilters) => {
     setFilters(newFilters)
   }
 
   const handleRefresh = () => {
-    loadDashboard(filters)
+    void loadDashboard(filters)
   }
 
   const selectedMonthLabel = React.useMemo(() => {
@@ -212,11 +311,56 @@ export function DashboardClient({
         onGroupChange={setActiveGroup}
         normalSubCategory={normalSubCategory}
         onNormalSubCategoryChange={setNormalSubCategory}
-        onRefresh={handleRefresh}
         loading={loading}
         allAuthorizedFloors={initialFloors}
         authorizedCategories={allowedCategories}
       />
+
+      {/* ── 1B. On-Demand Dashboard Loading Control & Freshness Indicator ── */}
+      {(hasNormalAccess || hasIdleAccess) && (
+        <div className="bg-white border border-surface-border rounded-erp-lg px-4 py-3.5 shadow-xs flex flex-col items-center justify-center gap-2 text-center">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={loading}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-erp bg-brand text-white text-xs font-bold shadow-xs hover:bg-brand/90 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>
+              {loading
+                ? 'Loading Dashboard...'
+                : dashboardData
+                  ? 'Load Dashboard'
+                  : 'Load Dashboard'}
+            </span>
+          </button>
+
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-ink-muted font-medium">
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                <WifiOff className="w-3 h-3" />
+                <span>Offline</span>
+              </span>
+            )}
+            {loading ? (
+              <span>Fetching latest Dashboard analytics from server...</span>
+            ) : dashboardData && lastUpdatedAt ? (
+              <span className="inline-flex items-center gap-1.5">
+                <Clock className="w-3 h-3 text-ink-muted" />
+                <span>
+                  {!isOnline
+                    ? `Offline — Showing cached data (${formatDhakaDateTimeLabel(lastUpdatedAt)})`
+                    : freshnessSource === 'cache'
+                      ? `Cached data — Last updated: ${formatDhakaDateTimeLabel(lastUpdatedAt)}`
+                      : `Last updated: ${formatDhakaDateTimeLabel(lastUpdatedAt)}`}
+                </span>
+              </span>
+            ) : (
+              <span>Dashboard not loaded yet</span>
+            )}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="p-3.5 rounded-erp bg-danger/10 border border-danger/30 text-danger text-xs flex items-center justify-between gap-3">
@@ -226,7 +370,8 @@ export function DashboardClient({
           </div>
           <button
             onClick={handleRefresh}
-            className="px-2.5 py-1 rounded bg-danger text-white text-[11px] font-bold hover:bg-danger/90"
+            disabled={loading}
+            className="px-2.5 py-1 rounded bg-danger text-white text-[11px] font-bold hover:bg-danger/90 disabled:opacity-60"
           >
             Retry
           </button>
@@ -243,6 +388,18 @@ export function DashboardClient({
         </div>
       ) : loading && !dashboardData ? (
         <DashboardSkeleton />
+      ) : !dashboardData ? (
+        <div className="bg-white border border-dashed border-surface-border rounded-erp-lg p-10 text-center space-y-2">
+          <Database className="w-8 h-8 text-ink-muted/70 mx-auto" />
+          <h2 className="text-sm font-bold text-ink">
+            {cacheHydrating ? 'Checking Local Dashboard Cache...' : 'Dashboard Ready to Load'}
+          </h2>
+          <p className="text-xs text-ink-muted max-w-md mx-auto">
+            {cacheHydrating
+              ? 'Looking up saved local snapshots for your selected filters.'
+              : 'Select your preferred date, floor, category, month, and year above, then click Load Dashboard to retrieve analytics.'}
+          </p>
+        </div>
       ) : dashboardData ? (
         <div className="space-y-5">
           {/* ── 2. Non-Duplicated Facility Overview Strip ── */}

@@ -407,10 +407,13 @@ test('loadDigitalDisplayData reuses getDashboardDataWithReports once, deduplicat
     },
   }
 
-  const result = await mod.loadDigitalDisplayData(tvActor)
+  const statsOnlyResult = await mod.loadDigitalDisplayData(tvActor)
+  assert.equal(statsOnlyResult.organogram, null)
 
-  // Single coordinated load (no per-screen DB reload)
-  assert.equal(dashboardLoadCount, 1)
+  const result = await mod.loadDigitalDisplayData(tvActor, { includeOrganogram: true })
+
+  // Stats + explicit organogram call loaded once each (total 2 dashboard passes across the two calls)
+  assert.equal(dashboardLoadCount, 2)
 
   // Exact Dashboard parity
   assert.equal(result.dashboard.normal.kpis.totalNormalStock, 800)
