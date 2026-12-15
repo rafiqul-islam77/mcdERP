@@ -26,6 +26,7 @@ export interface Profile {
   floor_id: string | null
   floor_ids?: string[] | null
   avatar_path?: string | null
+  avatar_thumbnail_path?: string | null
   deleted_at?: string | null
   deleted_by?: string | null
   account_state: AccountState

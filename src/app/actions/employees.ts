@@ -7,7 +7,7 @@ import { PERMISSIONS } from '@/lib/permissions/keys'
 import { createToken, revealToken, revokeUserTokens } from '@/lib/tokens'
 import { createAuditLog } from '@/lib/audit'
 import { CreateEmployeeSchema, UpdateEmployeeSchema } from '@/lib/validation/schemas'
-import { PROFILE_PICTURE_BUCKET } from '@/lib/profile-picture/validation'
+import { cleanupEmployeeAvatarObjects } from '@/lib/profile-picture/storage-cleanup'
 import { revalidatePath } from 'next/cache'
 import { randomBytes } from 'crypto'
 import type { ActionResult, TokenRevealResult } from '@/types'
@@ -565,11 +565,29 @@ export async function deleteEmployeeAction(userId: string): Promise<ActionResult
 
   const admin = getAdminClient()
 
-  const { data: targetProfile, error: fetchError } = await admin
+  let hasThumbnailColumn = true
+  let { data: targetProfile, error: fetchError } = await admin
     .from('profiles')
-    .select('id, employee_id, name, email, role_id, account_state, avatar_path, deleted_at, roles(id, name, is_system)')
+    .select(
+      'id, employee_id, name, email, role_id, account_state, avatar_path, avatar_thumbnail_path, deleted_at, roles(id, name, is_system)'
+    )
     .eq('id', userId)
     .maybeSingle()
+
+  if (fetchError && fetchError.message?.includes('avatar_thumbnail_path')) {
+    hasThumbnailColumn = false
+    const legacyFetch = await admin
+      .from('profiles')
+      .select(
+        'id, employee_id, name, email, role_id, account_state, avatar_path, deleted_at, roles(id, name, is_system)'
+      )
+      .eq('id', userId)
+      .maybeSingle()
+    targetProfile = legacyFetch.data
+      ? ({ ...(legacyFetch.data as any), avatar_thumbnail_path: null } as typeof targetProfile)
+      : null
+    fetchError = legacyFetch.error
+  }
 
   if (fetchError) {
     if (
@@ -601,16 +619,21 @@ export async function deleteEmployeeAction(userId: string): Promise<ActionResult
 
   const nowIso = new Date().toISOString()
 
+  const softDeletePayload: Record<string, unknown> = {
+    deleted_at: nowIso,
+    deleted_by: actor.profile.id,
+    account_state: 'disabled',
+    avatar_path: null,
+    updated_by: actor.profile.id,
+    updated_at: nowIso,
+  }
+  if (hasThumbnailColumn) {
+    softDeletePayload.avatar_thumbnail_path = null
+  }
+
   const { data: softDeleted, error: updateError } = await admin
     .from('profiles')
-    .update({
-      deleted_at: nowIso,
-      deleted_by: actor.profile.id,
-      account_state: 'disabled',
-      avatar_path: null,
-      updated_by: actor.profile.id,
-      updated_at: nowIso,
-    })
+    .update(softDeletePayload)
     .eq('id', userId)
     .is('deleted_at', null)
     .select('id')
@@ -642,15 +665,16 @@ export async function deleteEmployeeAction(userId: string): Promise<ActionResult
     console.warn('[deleteEmployeeAction] Auth user ban warning:', authErr)
   }
 
-  // Remove profile picture object from storage if present
-  if (targetProfile.avatar_path) {
-    try {
-      await admin.storage
-        .from(PROFILE_PICTURE_BUCKET)
-        .remove([targetProfile.avatar_path])
-    } catch (storageErr) {
-      console.warn('[deleteEmployeeAction] Avatar cleanup warning:', storageErr)
-    }
+  // Remove both original & thumbnail profile picture objects from storage cleanly
+  if (targetProfile.avatar_path || targetProfile.avatar_thumbnail_path) {
+    await cleanupEmployeeAvatarObjects({
+      admin,
+      userId,
+      explicitPaths: [targetProfile.avatar_path, targetProfile.avatar_thumbnail_path],
+      sweepAllInFolder: true,
+      actorUserId: actor.profile.id,
+      auditLogger: createAuditLog,
+    })
   }
 
   await createAuditLog({

@@ -403,6 +403,7 @@ export function EmployeeDetailClient({
               userId={employee.id}
               employeeName={employee.name}
               initialAvatarPath={employee.avatar_path ?? null}
+              initialThumbnailPath={employee.avatar_thumbnail_path ?? null}
               canManage={canManageAvatar}
               details={
                 <div className="min-w-0">
