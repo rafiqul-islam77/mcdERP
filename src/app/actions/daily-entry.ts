@@ -4,6 +4,8 @@ import { getAdminClient } from '@/lib/supabase/admin'
 import { requireActiveAccount } from '@/lib/auth'
 import { hasPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
+import { fetchAllRowsPaginated } from '@/lib/supabase/pagination'
+import { getDhakaTodayStr, shiftIsoDate } from '@/lib/date/dhaka'
 import { revalidatePath } from 'next/cache'
 import type {
   ActionResult,
@@ -45,7 +47,7 @@ function getCategoryTableNames(category: DailyEntryCategory) {
 
 // Generate unique, stable requisition number
 export async function generateReqNo(dateStr: string, _itemCode?: string): Promise<string> {
-  const cleanDate = dateStr.replace(/[^0-9]/g, '') || new Date().toISOString().slice(0, 10).replace(/-/g, '')
+  const cleanDate = dateStr.replace(/[^0-9]/g, '') || getDhakaTodayStr().replace(/-/g, '')
   const randomSuffix = Math.floor(10000 + Math.random() * 90000)
   return `REQ-${cleanDate}-${randomSuffix}`
 }
@@ -202,60 +204,62 @@ export async function getAuthorizedNeedleMasterCacheAction(): Promise<
 
     // 4. If authorized for NEW or RUNNING: fetch normal master items & assignments
     if (hasRunning || hasNew) {
-      // Assignments
-      const { data: nAssign, error: nAssignErr } = await admin
-        .from('normal_needle_floor_assignments')
-        .select('needle_item_id, floor_id, entry_type')
-        .in('floor_id', authorizedFloorIds)
-
-      if (!nAssignErr && nAssign) {
-        normalAssignments = nAssign
-      } else if (nAssignErr && (nAssignErr.code === '42703' || nAssignErr.message?.includes('entry_type'))) {
-        // Fallback without entry_type: assign to both running and new
-        const fb = await admin
-          .from('normal_needle_floor_assignments')
-          .select('needle_item_id, floor_id')
-          .in('floor_id', authorizedFloorIds)
-        if (fb.data) {
+      // Assignments (paginated with deterministic ordering)
+      try {
+        normalAssignments = await fetchAllRowsPaginated<any>(() =>
+          admin
+            .from('normal_needle_floor_assignments')
+            .select('id, needle_item_id, floor_id, entry_type')
+            .in('floor_id', authorizedFloorIds)
+            .order('id', { ascending: true })
+        )
+      } catch (nAssignErr: any) {
+        if (nAssignErr?.code === '42703' || nAssignErr?.message?.includes('entry_type')) {
+          const fbRows = await fetchAllRowsPaginated<any>(() =>
+            admin
+              .from('normal_needle_floor_assignments')
+              .select('id, needle_item_id, floor_id')
+              .in('floor_id', authorizedFloorIds)
+              .order('id', { ascending: true })
+          )
           normalAssignments = [
-            ...fb.data.map((a: any) => ({ ...a, entry_type: 'new' })),
-            ...fb.data.map((a: any) => ({ ...a, entry_type: 'running' })),
+            ...fbRows.map((a: any) => ({ ...a, entry_type: 'new' })),
+            ...fbRows.map((a: any) => ({ ...a, entry_type: 'running' })),
           ]
+        } else {
+          throw nAssignErr
         }
       }
 
       // Normal items
-      const { data: nItems } = await admin
-        .from('normal_needle_items')
-        .select('id, item_code, needle_type, size_dia, brand, active')
-        .eq('active', true)
-        .order('item_code', { ascending: true })
-
-      if (nItems) {
-        normalItems = nItems
-      }
+      normalItems = await fetchAllRowsPaginated<any>(() =>
+        admin
+          .from('normal_needle_items')
+          .select('id, item_code, needle_type, size_dia, brand, active')
+          .eq('active', true)
+          .order('item_code', { ascending: true })
+          .order('id', { ascending: true })
+      )
     }
 
     // 5. If authorized for IDLE: fetch idle master items & assignments
     if (hasIdle) {
-      const { data: iAssign } = await admin
-        .from('idle_needle_floor_assignments')
-        .select('needle_item_id, floor_id')
-        .in('floor_id', authorizedFloorIds)
+      idleAssignments = await fetchAllRowsPaginated<any>(() =>
+        admin
+          .from('idle_needle_floor_assignments')
+          .select('id, needle_item_id, floor_id')
+          .in('floor_id', authorizedFloorIds)
+          .order('id', { ascending: true })
+      )
 
-      if (iAssign) {
-        idleAssignments = iAssign
-      }
-
-      const { data: iItems } = await admin
-        .from('idle_needle_items')
-        .select('id, item_code, needle_type, size_dia, brand, active')
-        .eq('active', true)
-        .order('item_code', { ascending: true })
-
-      if (iItems) {
-        idleItems = iItems
-      }
+      idleItems = await fetchAllRowsPaginated<any>(() =>
+        admin
+          .from('idle_needle_items')
+          .select('id, item_code, needle_type, size_dia, brand, active')
+          .eq('active', true)
+          .order('item_code', { ascending: true })
+          .order('id', { ascending: true })
+      )
     }
 
     return {
@@ -311,40 +315,43 @@ export async function getDailyEntrySheetAction(params: {
 
   try {
     // 3. Fetch Master Items assigned to this floor (filtered by NEW or RUNNING entry_type for normal needles)
-    let assignQuery = admin
-      .from(tables.floorAssignments)
-      .select('needle_item_id')
-      .eq('floor_id', params.floorId)
+    let assignments: any[] = []
+    try {
+      assignments = await fetchAllRowsPaginated<any>(() => {
+        let q = admin
+          .from(tables.floorAssignments)
+          .select('id, needle_item_id')
+          .eq('floor_id', params.floorId)
 
-    if (params.category === 'NEW') {
-      assignQuery = assignQuery.eq('entry_type', 'new')
-    } else if (params.category === 'RUNNING') {
-      assignQuery = assignQuery.eq('entry_type', 'running')
-    }
+        if (params.category === 'NEW') {
+          q = q.eq('entry_type', 'new')
+        } else if (params.category === 'RUNNING') {
+          q = q.eq('entry_type', 'running')
+        }
 
-    let { data: assignments, error: assignError } = await assignQuery
-
-    // Fallback if entry_type column does not exist yet
-    if (assignError && (assignError.code === '42703' || assignError.message?.includes('entry_type'))) {
-      const fb = await admin
-        .from(tables.floorAssignments)
-        .select('needle_item_id')
-        .eq('floor_id', params.floorId)
-      assignments = fb.data
-      assignError = fb.error
-    }
-
-    if (assignError) {
-      if (['42P01', 'PGRST205'].includes(assignError.code)) {
+        return q.order('id', { ascending: true })
+      })
+    } catch (assignErr: any) {
+      if (assignErr && ['42P01', 'PGRST205'].includes(assignErr.code)) {
         return {
           success: true,
           data: { rows: [], sheetId: null, sheetStatus: 'draft', requisitionNo: null, dbReady: false },
         }
       }
-      throw assignError
+      if (assignErr && (assignErr.code === '42703' || assignErr.message?.includes('entry_type'))) {
+        assignments = await fetchAllRowsPaginated<any>(() =>
+          admin
+            .from(tables.floorAssignments)
+            .select('id, needle_item_id')
+            .eq('floor_id', params.floorId)
+            .order('id', { ascending: true })
+        )
+      } else {
+        throw assignErr
+      }
     }
 
-    const assignedItemIds = (assignments || []).map((a: any) => a.needle_item_id)
+    const assignedItemIds = Array.from(new Set(assignments.map((a: any) => a.needle_item_id)))
     if (assignedItemIds.length === 0) {
       return {
         success: true,
@@ -353,17 +360,19 @@ export async function getDailyEntrySheetAction(params: {
     }
 
     // 4. Fetch the needle specifications
-    const { data: needleItems, error: itemsError } = await admin
-      .from(tables.masterItems)
-      .select('id, item_code, needle_type, size_dia, brand')
-      .in('id', assignedItemIds)
-      .order('item_code', { ascending: true })
+    const needleItems = await fetchAllRowsPaginated<any>(() =>
+      admin
+        .from(tables.masterItems)
+        .select('id, item_code, needle_type, size_dia, brand')
+        .in('id', assignedItemIds)
+        .order('item_code', { ascending: true })
+        .order('id', { ascending: true })
+    )
 
-    if (itemsError) throw itemsError
-
-    // 5. Check/Fetch daily sheet header
+    // 5. Check/Fetch daily sheet header (with graceful 42703 fallback for req_no only)
     let sheetId: string | null = null
     let sheetStatus: 'draft' | 'posted' | 'closed' = 'draft'
+    let sheetReqNoValue: string | null = null
     const { data: sheetData, error: sheetError } = await admin
       .from('needle_daily_sheets')
       .select('id, status, req_no')
@@ -372,44 +381,77 @@ export async function getDailyEntrySheetAction(params: {
       .eq('category', params.category)
       .maybeSingle()
 
-    if (sheetError && ['42P01', 'PGRST205'].includes(sheetError.code)) {
-      dbReady = false
+    if (sheetError) {
+      if (['42P01', 'PGRST205'].includes(sheetError.code)) {
+        dbReady = false
+      } else if (sheetError.code === '42703' || sheetError.message?.includes('req_no')) {
+        const fb = await admin
+          .from('needle_daily_sheets')
+          .select('id, status')
+          .eq('entry_date', params.date)
+          .eq('floor_id', params.floorId)
+          .eq('category', params.category)
+          .maybeSingle()
+        if (fb.error) {
+          if (['42P01', 'PGRST205'].includes(fb.error.code)) {
+            dbReady = false
+          } else {
+            throw fb.error
+          }
+        } else if (fb.data) {
+          sheetId = fb.data.id
+          sheetStatus = fb.data.status
+        }
+      } else {
+        throw sheetError
+      }
     } else if (sheetData) {
       sheetId = sheetData.id
       sheetStatus = sheetData.status
+      sheetReqNoValue = (sheetData as any).req_no ?? null
     }
 
     // 6. Fetch historical and current day transactions for this floor and assigned items
     let transactions: any[] = []
     if (dbReady) {
-      const { data: txData, error: txError } = await admin
-        .from(tables.transactions)
-        .select('needle_item_id, transaction_date, transaction_type, quantity, req_no, notes')
-        .eq('floor_id', params.floorId)
-        .in('needle_item_id', assignedItemIds)
-        .lte('transaction_date', params.date)
-
-      if (txError && ['42P01', 'PGRST205'].includes(txError.code)) {
-        dbReady = false
-      } else if (txData) {
-        transactions = txData
+      try {
+        transactions = await fetchAllRowsPaginated<any>(() =>
+          admin
+            .from(tables.transactions)
+            .select('id, needle_item_id, transaction_date, transaction_type, quantity, req_no, notes')
+            .eq('floor_id', params.floorId)
+            .in('needle_item_id', assignedItemIds)
+            .lte('transaction_date', params.date)
+            .order('id', { ascending: true })
+        )
+      } catch (txError: any) {
+        if (['42P01', 'PGRST205'].includes(txError?.code)) {
+          dbReady = false
+        } else {
+          throw txError
+        }
       }
     }
 
     // 7. Fetch BNR records for the selected date
     let bnrRecords: any[] = []
     if (dbReady) {
-      const { data: bnrData, error: bnrError } = await admin
-        .from('needle_bnr_records')
-        .select('needle_item_id, quantity')
-        .eq('record_date', params.date)
-        .eq('floor_id', params.floorId)
-        .eq('category', params.category)
-
-      if (bnrError && ['42P01', 'PGRST205'].includes(bnrError.code)) {
-        dbReady = false
-      } else if (bnrData) {
-        bnrRecords = bnrData
+      try {
+        bnrRecords = await fetchAllRowsPaginated<any>(() =>
+          admin
+            .from('needle_bnr_records')
+            .select('id, needle_item_id, quantity')
+            .eq('record_date', params.date)
+            .eq('floor_id', params.floorId)
+            .eq('category', params.category)
+            .order('id', { ascending: true })
+        )
+      } catch (bnrError: any) {
+        if (['42P01', 'PGRST205'].includes(bnrError?.code)) {
+          dbReady = false
+        } else {
+          throw bnrError
+        }
       }
     }
 
@@ -501,11 +543,12 @@ export async function getDailyEntrySheetAction(params: {
         req_no,
         transfer_in,
         transfer_out,
+        adjustment,
         last_transfer_note,
       }
     })
 
-    let sheetReqNo: string | null = (sheetData as any)?.req_no || null
+    let sheetReqNo: string | null = sheetReqNoValue
     if (!sheetReqNo && transactions.length > 0) {
       const curReceive = transactions.find(
         (t: any) => t.transaction_date === params.date && t.transaction_type === 'RECEIVE' && t.req_no
@@ -583,7 +626,8 @@ export async function saveDailyEntryCellAction(params: {
   try {
     // 2. Ensure daily sheet header exists
     let sheetId: string | null = null
-    const { data: existingSheet } = await admin
+    let existingSheetReqNo: string | null = null
+    const { data: existingSheet, error: existingSheetErr } = await admin
       .from('needle_daily_sheets')
       .select('id, status, req_no')
       .eq('entry_date', params.date)
@@ -591,9 +635,28 @@ export async function saveDailyEntryCellAction(params: {
       .eq('category', params.category)
       .maybeSingle()
 
-    if (existingSheet) {
+    if (existingSheetErr) {
+      if (existingSheetErr.code === '42703' || existingSheetErr.message?.includes('req_no')) {
+        const fb = await admin
+          .from('needle_daily_sheets')
+          .select('id, status')
+          .eq('entry_date', params.date)
+          .eq('floor_id', params.floorId)
+          .eq('category', params.category)
+          .maybeSingle()
+        if (fb.error) throw fb.error
+        if (fb.data) {
+          sheetId = fb.data.id
+        }
+      } else {
+        throw existingSheetErr
+      }
+    } else if (existingSheet) {
       sheetId = existingSheet.id
-    } else {
+      existingSheetReqNo = existingSheet.req_no ?? null
+    }
+
+    if (!sheetId) {
       const { data: newSheet, error: newSheetErr } = await admin
         .from('needle_daily_sheets')
         .insert({
@@ -608,15 +671,19 @@ export async function saveDailyEntryCellAction(params: {
         .single()
 
       if (newSheetErr) {
-        // If conflict due to concurrent save, retry select
-        const { data: retrySheet } = await admin
-          .from('needle_daily_sheets')
-          .select('id')
-          .eq('entry_date', params.date)
-          .eq('floor_id', params.floorId)
-          .eq('category', params.category)
-          .single()
-        sheetId = retrySheet?.id || null
+        if (newSheetErr.code === '23505') {
+          const { data: retrySheet, error: retryErr } = await admin
+            .from('needle_daily_sheets')
+            .select('id')
+            .eq('entry_date', params.date)
+            .eq('floor_id', params.floorId)
+            .eq('category', params.category)
+            .single()
+          if (retryErr || !retrySheet) throw retryErr || new Error('Failed to load daily sheet header.')
+          sheetId = retrySheet.id
+        } else {
+          throw newSheetErr
+        }
       } else {
         sheetId = newSheet.id
         await createAuditLog({
@@ -631,7 +698,7 @@ export async function saveDailyEntryCellAction(params: {
 
     // 3. Handle BNR save (BNR does NOT affect stock ledger)
     if (params.field === 'bnr') {
-      const { data: existingBnr } = await admin
+      const { data: existingBnr, error: bnrLookupErr } = await admin
         .from('needle_bnr_records')
         .select('id, quantity')
         .eq('record_date', params.date)
@@ -640,21 +707,36 @@ export async function saveDailyEntryCellAction(params: {
         .eq('category', params.category)
         .maybeSingle()
 
+      if (bnrLookupErr) throw bnrLookupErr
+
       if (params.value > 0) {
-        await admin.from('needle_bnr_records').upsert(
-          {
-            record_date: params.date,
-            daily_sheet_id: sheetId,
-            floor_id: params.floorId,
-            needle_item_id: params.needleItemId,
-            category: params.category,
-            quantity: params.value,
-            updated_by: actor.profile.id,
-          },
-          { onConflict: 'record_date,floor_id,needle_item_id,category' }
-        )
+        const { data: upsertedBnr, error: bnrUpsertErr } = await admin
+          .from('needle_bnr_records')
+          .upsert(
+            {
+              record_date: params.date,
+              daily_sheet_id: sheetId,
+              floor_id: params.floorId,
+              needle_item_id: params.needleItemId,
+              category: params.category,
+              quantity: params.value,
+              updated_by: actor.profile.id,
+            },
+            { onConflict: 'record_date,floor_id,needle_item_id,category' }
+          )
+          .select('id')
+        if (bnrUpsertErr || !upsertedBnr || upsertedBnr.length === 0) {
+          throw bnrUpsertErr || new Error('Failed to persist BNR record.')
+        }
       } else if (existingBnr) {
-        await admin.from('needle_bnr_records').delete().eq('id', existingBnr.id)
+        const { data: deletedBnr, error: bnrDelErr } = await admin
+          .from('needle_bnr_records')
+          .delete()
+          .eq('id', existingBnr.id)
+          .select('id')
+        if (bnrDelErr || !deletedBnr || deletedBnr.length === 0) {
+          throw bnrDelErr || new Error('Failed to delete zero BNR record.')
+        }
       }
 
       await createAuditLog({
@@ -672,14 +754,15 @@ export async function saveDailyEntryCellAction(params: {
       const targetType: DailyTransactionType = params.field === 'received' ? 'RECEIVE' : 'ISSUE'
 
       // Fetch all transactions for this needle on this floor up to this date to validate stock
-      const { data: allTx, error: txFetchErr } = await admin
-        .from(tables.transactions)
-        .select('id, transaction_date, transaction_type, quantity, req_no')
-        .eq('floor_id', params.floorId)
-        .eq('needle_item_id', params.needleItemId)
-        .lte('transaction_date', params.date)
-
-      if (txFetchErr) throw txFetchErr
+      const allTx = await fetchAllRowsPaginated<any>(() =>
+        admin
+          .from(tables.transactions)
+          .select('id, transaction_date, transaction_type, quantity, req_no')
+          .eq('floor_id', params.floorId)
+          .eq('needle_item_id', params.needleItemId)
+          .lte('transaction_date', params.date)
+          .order('id', { ascending: true })
+      )
 
       let previous = 0
       let curReceived = 0
@@ -688,7 +771,7 @@ export async function saveDailyEntryCellAction(params: {
       let curAdjustment = 0
       let existingTargetTx: any = null
 
-      for (const t of allTx || []) {
+      for (const t of allTx) {
         const qty = Number(t.quantity) || 0
         const isPrior = t.transaction_date < params.date
         const isCurrent = t.transaction_date === params.date
@@ -721,24 +804,27 @@ export async function saveDailyEntryCellAction(params: {
       if (params.value > 0) {
         let reqNo: string | null = null
         if (targetType === 'RECEIVE') {
-          reqNo = params.reqNo?.trim() || existingSheet?.req_no || existingTargetTx?.req_no || null
+          reqNo = params.reqNo?.trim() || existingSheetReqNo || existingTargetTx?.req_no || null
           if (sheetId && reqNo) {
-            try {
-              await admin.from('needle_daily_sheets').update({ req_no: reqNo, updated_by: actor.profile.id }).eq('id', sheetId)
-            } catch {}
-            try {
-              await admin
-                .from(tables.transactions)
-                .update({ req_no: reqNo, updated_by: actor.profile.id })
-                .eq('daily_sheet_id', sheetId)
-                .eq('transaction_type', 'RECEIVE')
-                .is('req_no', null)
-            } catch {}
+            const { error: sheetReqErr } = await admin
+              .from('needle_daily_sheets')
+              .update({ req_no: reqNo, updated_by: actor.profile.id })
+              .eq('id', sheetId)
+            if (sheetReqErr && !(sheetReqErr.code === '42703' || sheetReqErr.message?.includes('req_no'))) {
+              throw sheetReqErr
+            }
+            const { error: txReqErr } = await admin
+              .from(tables.transactions)
+              .update({ req_no: reqNo, updated_by: actor.profile.id })
+              .eq('daily_sheet_id', sheetId)
+              .eq('transaction_type', 'RECEIVE')
+              .is('req_no', null)
+            if (txReqErr) throw txReqErr
           }
         }
 
         if (existingTargetTx) {
-          await admin
+          const { data: updatedTx, error: txUpdateErr } = await admin
             .from(tables.transactions)
             .update({
               quantity: params.value,
@@ -747,18 +833,28 @@ export async function saveDailyEntryCellAction(params: {
               ...(targetType === 'RECEIVE' ? { req_no: reqNo || existingTargetTx.req_no } : {}),
             })
             .eq('id', existingTargetTx.id)
+            .select('id')
+          if (txUpdateErr || !updatedTx || updatedTx.length === 0) {
+            throw txUpdateErr || new Error('Failed to update transaction row.')
+          }
         } else {
-          await admin.from(tables.transactions).insert({
-            transaction_date: params.date,
-            floor_id: params.floorId,
-            needle_item_id: params.needleItemId,
-            transaction_type: targetType,
-            quantity: params.value,
-            req_no: reqNo,
-            daily_sheet_id: sheetId,
-            created_by: actor.profile.id,
-            updated_by: actor.profile.id,
-          })
+          const { data: insertedTx, error: txInsertErr } = await admin
+            .from(tables.transactions)
+            .insert({
+              transaction_date: params.date,
+              floor_id: params.floorId,
+              needle_item_id: params.needleItemId,
+              transaction_type: targetType,
+              quantity: params.value,
+              req_no: reqNo,
+              daily_sheet_id: sheetId,
+              created_by: actor.profile.id,
+              updated_by: actor.profile.id,
+            })
+            .select('id')
+          if (txInsertErr || !insertedTx || insertedTx.length === 0) {
+            throw txInsertErr || new Error('Failed to insert transaction row.')
+          }
         }
 
         await createAuditLog({
@@ -772,7 +868,14 @@ export async function saveDailyEntryCellAction(params: {
         })
       } else if (existingTargetTx) {
         // Zero row rule: remove zero transaction
-        await admin.from(tables.transactions).delete().eq('id', existingTargetTx.id)
+        const { data: deletedTx, error: txDeleteErr } = await admin
+          .from(tables.transactions)
+          .delete()
+          .eq('id', existingTargetTx.id)
+          .select('id')
+        if (txDeleteErr || !deletedTx || deletedTx.length === 0) {
+          throw txDeleteErr || new Error('Failed to delete zero transaction row.')
+        }
         await createAuditLog({
           actorUserId: actor.profile.id,
           eventType:
@@ -791,6 +894,13 @@ export async function saveDailyEntryCellAction(params: {
       floorId: params.floorId,
       category: params.category,
     })
+
+    if (!updatedSheetRes.success || !updatedSheetRes.data) {
+      return {
+        success: false,
+        error: updatedSheetRes.error || 'Saved mutation but failed to reload updated sheet state.',
+      }
+    }
 
     if (!updatedSheetRes.success || !updatedSheetRes.data) {
       throw new Error('Failed to refresh balances after save')
@@ -881,18 +991,19 @@ export async function transferFloorStockAction(params: {
       if (['42883', 'PGRST202'].includes(rpcErr.code)) {
         const tables = getCategoryTableNames(params.category)
 
-        // Verify available stock on source floor
-        const { data: txs, error: fetchErr } = await admin
-          .from(tables.transactions)
-          .select('transaction_type, quantity')
-          .eq('floor_id', params.fromFloorId)
-          .eq('needle_item_id', params.needleItemId)
-          .lte('transaction_date', params.date)
-
-        if (fetchErr) throw fetchErr
+        // Verify available stock on source floor (paginated cleanly)
+        const txs = await fetchAllRowsPaginated<any>(() =>
+          admin
+            .from(tables.transactions)
+            .select('id, transaction_type, quantity')
+            .eq('floor_id', params.fromFloorId)
+            .eq('needle_item_id', params.needleItemId)
+            .lte('transaction_date', params.date)
+            .order('id', { ascending: true })
+        )
 
         let available = 0
-        for (const t of txs || []) {
+        for (const t of txs) {
           const q = Number(t.quantity) || 0
           if (['OPENING', 'RECEIVE', 'TRANSFER_IN', 'ADJUSTMENT_IN'].includes(t.transaction_type)) available += q
           if (['ISSUE', 'TRANSFER_OUT', 'ADJUSTMENT_OUT'].includes(t.transaction_type)) available -= q
@@ -909,30 +1020,43 @@ export async function transferFloorStockAction(params: {
         const { data: fromFloor } = await admin.from('floors').select('name').eq('id', params.fromFloorId).single()
 
         // Insert TRANSFER_OUT
-        await admin.from(tables.transactions).insert({
-          transaction_date: params.date,
-          floor_id: params.fromFloorId,
-          needle_item_id: params.needleItemId,
-          transaction_type: 'TRANSFER_OUT',
-          quantity: params.quantity,
-          req_no: reqNumber,
-          notes: `To: ${toFloor?.name || 'Floor'} | Receiver: ${params.receiverName.trim()}`,
-          created_by: actor.profile.id,
-          updated_by: actor.profile.id,
-        })
+        const { data: outRow, error: outErr } = await admin
+          .from(tables.transactions)
+          .insert({
+            transaction_date: params.date,
+            floor_id: params.fromFloorId,
+            needle_item_id: params.needleItemId,
+            transaction_type: 'TRANSFER_OUT',
+            quantity: params.quantity,
+            req_no: reqNumber,
+            notes: `To: ${toFloor?.name || 'Floor'} | Receiver: ${params.receiverName.trim()}`,
+            created_by: actor.profile.id,
+            updated_by: actor.profile.id,
+          })
+          .select('id')
+          .single()
+        if (outErr || !outRow) throw outErr || new Error('Failed to record TRANSFER_OUT.')
 
-        // Insert TRANSFER_IN
-        await admin.from(tables.transactions).insert({
-          transaction_date: params.date,
-          floor_id: params.toFloorId,
-          needle_item_id: params.needleItemId,
-          transaction_type: 'TRANSFER_IN',
-          quantity: params.quantity,
-          req_no: reqNumber,
-          notes: `From: ${fromFloor?.name || 'Floor'} | Receiver: ${params.receiverName.trim()}`,
-          created_by: actor.profile.id,
-          updated_by: actor.profile.id,
-        })
+        // Insert TRANSFER_IN (compensate TRANSFER_OUT if this fails)
+        const { data: inRow, error: inErr } = await admin
+          .from(tables.transactions)
+          .insert({
+            transaction_date: params.date,
+            floor_id: params.toFloorId,
+            needle_item_id: params.needleItemId,
+            transaction_type: 'TRANSFER_IN',
+            quantity: params.quantity,
+            req_no: reqNumber,
+            notes: `From: ${fromFloor?.name || 'Floor'} | Receiver: ${params.receiverName.trim()}`,
+            created_by: actor.profile.id,
+            updated_by: actor.profile.id,
+          })
+          .select('id')
+          .single()
+        if (inErr || !inRow) {
+          await admin.from(tables.transactions).delete().eq('id', outRow.id)
+          throw inErr || new Error('Failed to record TRANSFER_IN.')
+        }
 
         await createAuditLog({
           actorUserId: actor.profile.id,
@@ -1004,6 +1128,10 @@ export async function updateSheetRequisitionNoAction(params: {
   if (!isUserAuthorizedForFloor(actor, params.floorId)) {
     return { success: false, error: 'Unauthorized: You do not have access to this floor.' }
   }
+  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  if (!hasCat) {
+    return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
+  }
 
   const cleanReqNo = params.reqNo?.trim()
   if (!cleanReqNo) {
@@ -1015,22 +1143,27 @@ export async function updateSheetRequisitionNoAction(params: {
 
   try {
     // 1. Update or create sheet header with req_no
-    const { data: sheet } = await admin
+    const { data: sheet, error: sheetSelectErr } = await admin
       .from('needle_daily_sheets')
       .select('id')
       .eq('entry_date', params.date)
       .eq('floor_id', params.floorId)
       .eq('category', params.category)
       .maybeSingle()
+    if (sheetSelectErr) throw sheetSelectErr
 
     let sheetId = sheet?.id
     if (sheetId) {
-      await admin
+      const { data: updSheet, error: updErr } = await admin
         .from('needle_daily_sheets')
         .update({ req_no: cleanReqNo, updated_by: actor.profile.id })
         .eq('id', sheetId)
+        .select('id')
+      if (updErr || !updSheet || updSheet.length === 0) {
+        throw updErr || new Error('Failed to update sheet requisition number.')
+      }
     } else {
-      const { data: newSheet } = await admin
+      const { data: newSheet, error: insErr } = await admin
         .from('needle_daily_sheets')
         .insert({
           entry_date: params.date,
@@ -1042,16 +1175,18 @@ export async function updateSheetRequisitionNoAction(params: {
         })
         .select('id')
         .single()
-      sheetId = newSheet?.id
+      if (insErr || !newSheet) throw insErr || new Error('Failed to create daily sheet with requisition number.')
+      sheetId = newSheet.id
     }
 
     // 2. Sync req_no across all current day RECEIVE transactions for this floor
-    await admin
+    const { error: txSyncErr } = await admin
       .from(tables.transactions)
       .update({ req_no: cleanReqNo, updated_by: actor.profile.id })
       .eq('floor_id', params.floorId)
       .eq('transaction_date', params.date)
       .eq('transaction_type', 'RECEIVE')
+    if (txSyncErr) throw txSyncErr
 
     revalidatePath('/regular-needle/daily-entry')
     revalidatePath('/running-needle/daily-entry')
@@ -1082,6 +1217,10 @@ export async function updateRowRequisitionNoAction(params: {
   if (!isUserAuthorizedForFloor(actor, params.floorId)) {
     return { success: false, error: 'Unauthorized: You do not have access to this floor.' }
   }
+  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  if (!hasCat) {
+    return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
+  }
 
   const cleanReqNo = params.reqNo?.trim()
   if (!cleanReqNo) {
@@ -1095,37 +1234,65 @@ export async function updateRowRequisitionNoAction(params: {
   try {
     if (applyToAll) {
       // 1. Update sheet header with req_no
-      const { data: sheet } = await admin
+      const { data: sheet, error: sheetSelectErr } = await admin
         .from('needle_daily_sheets')
         .select('id')
         .eq('entry_date', params.date)
         .eq('floor_id', params.floorId)
         .eq('category', params.category)
         .maybeSingle()
+      if (sheetSelectErr) throw sheetSelectErr
 
       if (sheet?.id) {
-        await admin
+        const { data: updSheet, error: sheetUpdErr } = await admin
           .from('needle_daily_sheets')
           .update({ req_no: cleanReqNo, updated_by: actor.profile.id })
           .eq('id', sheet.id)
+          .select('id')
+        if (sheetUpdErr || !updSheet || updSheet.length === 0) {
+          throw sheetUpdErr || new Error('Failed to update sheet requisition number.')
+        }
+      } else {
+        const { error: sheetInsErr } = await admin
+          .from('needle_daily_sheets')
+          .insert({
+            entry_date: params.date,
+            floor_id: params.floorId,
+            category: params.category,
+            req_no: cleanReqNo,
+            created_by: actor.profile.id,
+            updated_by: actor.profile.id,
+          })
+          .select('id')
+          .single()
+        if (sheetInsErr) throw sheetInsErr
       }
 
       // 2. Sync req_no across ALL current day RECEIVE transactions for this floor
-      await admin
+      const { error: txAllErr } = await admin
         .from(tables.transactions)
         .update({ req_no: cleanReqNo, updated_by: actor.profile.id })
         .eq('floor_id', params.floorId)
         .eq('transaction_date', params.date)
         .eq('transaction_type', 'RECEIVE')
+      if (txAllErr) throw txAllErr
     } else {
       // Update ONLY this specific needle item's RECEIVE transaction
-      await admin
+      const { data: updatedRows, error: txRowErr } = await admin
         .from(tables.transactions)
         .update({ req_no: cleanReqNo, updated_by: actor.profile.id })
         .eq('floor_id', params.floorId)
         .eq('transaction_date', params.date)
         .eq('needle_item_id', params.needleItemId)
         .eq('transaction_type', 'RECEIVE')
+        .select('id')
+      if (txRowErr) throw txRowErr
+      if (!updatedRows || updatedRows.length === 0) {
+        return {
+          success: false,
+          error: 'No matching RECEIVE transaction found to update requisition number.',
+        }
+      }
     }
 
     revalidatePath('/regular-needle/daily-entry')
@@ -1209,7 +1376,8 @@ export async function batchSyncDailyEntryAction(params: {
   try {
     // 1. Ensure daily sheet header exists
     let sheetId: string | null = null
-    const { data: existingSheet } = await admin
+    let existingSheetReqNo: string | null = null
+    const { data: existingSheet, error: existingSheetErr } = await admin
       .from('needle_daily_sheets')
       .select('id, req_no')
       .eq('entry_date', params.date)
@@ -1217,9 +1385,26 @@ export async function batchSyncDailyEntryAction(params: {
       .eq('category', params.category)
       .maybeSingle()
 
-    if (existingSheet) {
+    if (existingSheetErr) {
+      if (existingSheetErr.code === '42703' || existingSheetErr.message?.includes('req_no')) {
+        const fb = await admin
+          .from('needle_daily_sheets')
+          .select('id')
+          .eq('entry_date', params.date)
+          .eq('floor_id', params.floorId)
+          .eq('category', params.category)
+          .maybeSingle()
+        if (fb.error) throw fb.error
+        if (fb.data) sheetId = fb.data.id
+      } else {
+        throw existingSheetErr
+      }
+    } else if (existingSheet) {
       sheetId = existingSheet.id
-    } else {
+      existingSheetReqNo = existingSheet.req_no ?? null
+    }
+
+    if (!sheetId) {
       const { data: newSheet, error: newSheetErr } = await admin
         .from('needle_daily_sheets')
         .insert({
@@ -1234,14 +1419,19 @@ export async function batchSyncDailyEntryAction(params: {
         .single()
 
       if (newSheetErr) {
-        const { data: retrySheet } = await admin
-          .from('needle_daily_sheets')
-          .select('id')
-          .eq('entry_date', params.date)
-          .eq('floor_id', params.floorId)
-          .eq('category', params.category)
-          .single()
-        sheetId = retrySheet?.id || null
+        if (newSheetErr.code === '23505') {
+          const { data: retrySheet, error: retryErr } = await admin
+            .from('needle_daily_sheets')
+            .select('id')
+            .eq('entry_date', params.date)
+            .eq('floor_id', params.floorId)
+            .eq('category', params.category)
+            .single()
+          if (retryErr || !retrySheet) throw retryErr || new Error('Failed to load daily sheet header.')
+          sheetId = retrySheet.id
+        } else {
+          throw newSheetErr
+        }
       } else {
         sheetId = newSheet.id
       }
@@ -1249,7 +1439,7 @@ export async function batchSyncDailyEntryAction(params: {
 
     const results: BatchSyncOperationResult[] = []
 
-    let currentSheetReqNo: string | null = existingSheet?.req_no || null
+    let currentSheetReqNo: string | null = existingSheetReqNo
     for (const op of params.operations) {
       if (op.req_no && !currentSheetReqNo) {
         currentSheetReqNo = op.req_no.trim()
@@ -1272,11 +1462,12 @@ export async function batchSyncDailyEntryAction(params: {
         // BNR Field
         if (op.field === 'bnr') {
           // Idempotency check
-          const { data: idempotentBnr } = await admin
+          const { data: idempotentBnr, error: idempBnrErr } = await admin
             .from('needle_bnr_records')
             .select('id')
             .eq('client_operation_id', op.client_operation_id)
             .maybeSingle()
+          if (idempBnrErr) throw idempBnrErr
 
           if (idempotentBnr) {
             results.push({
@@ -1288,27 +1479,34 @@ export async function batchSyncDailyEntryAction(params: {
           }
 
           if (op.value > 0) {
-            await admin.from('needle_bnr_records').upsert(
-              {
-                record_date: params.date,
-                daily_sheet_id: sheetId,
-                floor_id: params.floorId,
-                needle_item_id: op.needle_item_id,
-                category: params.category,
-                quantity: op.value,
-                updated_by: actor.profile.id,
-                client_operation_id: op.client_operation_id,
-              },
-              { onConflict: 'record_date,floor_id,needle_item_id,category' }
-            )
+            const { data: upsertedBnr, error: bnrUpsertErr } = await admin
+              .from('needle_bnr_records')
+              .upsert(
+                {
+                  record_date: params.date,
+                  daily_sheet_id: sheetId,
+                  floor_id: params.floorId,
+                  needle_item_id: op.needle_item_id,
+                  category: params.category,
+                  quantity: op.value,
+                  updated_by: actor.profile.id,
+                  client_operation_id: op.client_operation_id,
+                },
+                { onConflict: 'record_date,floor_id,needle_item_id,category' }
+              )
+              .select('id')
+            if (bnrUpsertErr || !upsertedBnr || upsertedBnr.length === 0) {
+              throw bnrUpsertErr || new Error('Failed to upsert BNR record.')
+            }
           } else {
-            await admin
+            const { error: bnrDelErr } = await admin
               .from('needle_bnr_records')
               .delete()
               .eq('record_date', params.date)
               .eq('floor_id', params.floorId)
               .eq('needle_item_id', op.needle_item_id)
               .eq('category', params.category)
+            if (bnrDelErr) throw bnrDelErr
           }
 
           results.push({
@@ -1323,11 +1521,12 @@ export async function batchSyncDailyEntryAction(params: {
         const targetType: DailyTransactionType = op.field === 'received' ? 'RECEIVE' : 'ISSUE'
 
         // Idempotency check
-        const { data: idempotentTx } = await admin
+        const { data: idempotentTx, error: idempTxErr } = await admin
           .from(tables.transactions)
           .select('id')
           .eq('client_operation_id', op.client_operation_id)
           .maybeSingle()
+        if (idempTxErr) throw idempTxErr
 
         if (idempotentTx) {
           results.push({
@@ -1338,15 +1537,16 @@ export async function batchSyncDailyEntryAction(params: {
           continue
         }
 
-        // Fetch historical + current transactions for accurate stock validation
-        const { data: allTx, error: txFetchErr } = await admin
-          .from(tables.transactions)
-          .select('id, transaction_date, transaction_type, quantity, req_no')
-          .eq('floor_id', params.floorId)
-          .eq('needle_item_id', op.needle_item_id)
-          .lte('transaction_date', params.date)
-
-        if (txFetchErr) throw txFetchErr
+        // Fetch historical + current transactions for accurate stock validation (paginated cleanly)
+        const allTx = await fetchAllRowsPaginated<any>(() =>
+          admin
+            .from(tables.transactions)
+            .select('id, transaction_date, transaction_type, quantity, req_no')
+            .eq('floor_id', params.floorId)
+            .eq('needle_item_id', op.needle_item_id)
+            .lte('transaction_date', params.date)
+            .order('id', { ascending: true })
+        )
 
         let previous = 0
         let curReceived = 0
@@ -1355,7 +1555,7 @@ export async function batchSyncDailyEntryAction(params: {
         let curAdjustment = 0
         let existingTargetTx: any = null
 
-        for (const t of allTx || []) {
+        for (const t of allTx) {
           const qty = Number(t.quantity) || 0
           const isPrior = t.transaction_date < params.date
           const isCurrent = t.transaction_date === params.date
@@ -1396,22 +1596,25 @@ export async function batchSyncDailyEntryAction(params: {
             reqNo = op.req_no?.trim() || currentSheetReqNo || existingTargetTx?.req_no || null
             if (sheetId && reqNo) {
               currentSheetReqNo = reqNo
-              try {
-                await admin.from('needle_daily_sheets').update({ req_no: reqNo, updated_by: actor.profile.id }).eq('id', sheetId)
-              } catch {}
-              try {
-                await admin
-                  .from(tables.transactions)
-                  .update({ req_no: reqNo, updated_by: actor.profile.id })
-                  .eq('daily_sheet_id', sheetId)
-                  .eq('transaction_type', 'RECEIVE')
-                  .is('req_no', null)
-              } catch {}
+              const { error: sheetReqErr } = await admin
+                .from('needle_daily_sheets')
+                .update({ req_no: reqNo, updated_by: actor.profile.id })
+                .eq('id', sheetId)
+              if (sheetReqErr && !(sheetReqErr.code === '42703' || sheetReqErr.message?.includes('req_no'))) {
+                throw sheetReqErr
+              }
+              const { error: txReqErr } = await admin
+                .from(tables.transactions)
+                .update({ req_no: reqNo, updated_by: actor.profile.id })
+                .eq('daily_sheet_id', sheetId)
+                .eq('transaction_type', 'RECEIVE')
+                .is('req_no', null)
+              if (txReqErr) throw txReqErr
             }
           }
 
           if (existingTargetTx) {
-            await admin
+            const { data: updTx, error: updTxErr } = await admin
               .from(tables.transactions)
               .update({
                 quantity: op.value,
@@ -1421,22 +1624,39 @@ export async function batchSyncDailyEntryAction(params: {
                 ...(targetType === 'RECEIVE' ? { req_no: reqNo || existingTargetTx.req_no } : {}),
               })
               .eq('id', existingTargetTx.id)
+              .select('id')
+            if (updTxErr || !updTx || updTx.length === 0) {
+              throw updTxErr || new Error('Failed to update transaction row.')
+            }
           } else {
-            await admin.from(tables.transactions).insert({
-              transaction_date: params.date,
-              floor_id: params.floorId,
-              needle_item_id: op.needle_item_id,
-              transaction_type: targetType,
-              quantity: op.value,
-              req_no: reqNo,
-              daily_sheet_id: sheetId,
-              client_operation_id: op.client_operation_id,
-              created_by: actor.profile.id,
-              updated_by: actor.profile.id,
-            })
+            const { data: insTx, error: insTxErr } = await admin
+              .from(tables.transactions)
+              .insert({
+                transaction_date: params.date,
+                floor_id: params.floorId,
+                needle_item_id: op.needle_item_id,
+                transaction_type: targetType,
+                quantity: op.value,
+                req_no: reqNo,
+                daily_sheet_id: sheetId,
+                client_operation_id: op.client_operation_id,
+                created_by: actor.profile.id,
+                updated_by: actor.profile.id,
+              })
+              .select('id')
+            if (insTxErr || !insTx || insTx.length === 0) {
+              throw insTxErr || new Error('Failed to insert transaction row.')
+            }
           }
         } else if (existingTargetTx) {
-          await admin.from(tables.transactions).delete().eq('id', existingTargetTx.id)
+          const { data: delTx, error: delTxErr } = await admin
+            .from(tables.transactions)
+            .delete()
+            .eq('id', existingTargetTx.id)
+            .select('id')
+          if (delTxErr || !delTx || delTx.length === 0) {
+            throw delTxErr || new Error('Failed to delete zero transaction row.')
+          }
         }
 
         results.push({
@@ -1461,6 +1681,13 @@ export async function batchSyncDailyEntryAction(params: {
       category: params.category,
     })
 
+    if (!updatedSheetRes.success || !updatedSheetRes.data) {
+      return {
+        success: false,
+        error: updatedSheetRes.error || 'Batch sync processed operations but failed to reload updated sheet state.',
+      }
+    }
+
     revalidatePath('/regular-needle/daily-entry')
     revalidatePath('/running-needle/daily-entry')
     revalidatePath('/new-needle/daily-entry')
@@ -1483,47 +1710,16 @@ export async function batchSyncDailyEntryAction(params: {
 }
 
 /**
- * Helper to fetch all rows paginated in chunks of 1000 to prevent silent PostgREST truncation.
- */
-async function fetchAllRowsPaginated<T = any>(
-  buildQuery: () => any,
-  pageSize = 1000
-): Promise<T[]> {
-  const allRows: T[] = []
-  let from = 0
-  let hasMore = true
-
-  while (hasMore) {
-    const { data, error } = await buildQuery().range(from, from + pageSize - 1)
-    if (error) throw error
-    if (!data || data.length === 0) {
-      hasMore = false
-    } else {
-      allRows.push(...data)
-      if (data.length < pageSize) {
-        hasMore = false
-      } else {
-        from += pageSize
-      }
-    }
-  }
-
-  return allRows
-}
-
-/**
- * Helper to compute date range YYYY-MM-DD
+ * Helper to compute date range YYYY-MM-DD cleanly without host timezone drift.
  */
 function getDatesInRange(startDate: string, endDate: string): string[] {
   const dates: string[] = []
-  const curr = new Date(`${startDate}T00:00:00`)
-  const end = new Date(`${endDate}T00:00:00`)
-  while (curr <= end) {
-    const yr = curr.getFullYear()
-    const mo = String(curr.getMonth() + 1).padStart(2, '0')
-    const dy = String(curr.getDate()).padStart(2, '0')
-    dates.push(`${yr}-${mo}-${dy}`)
-    curr.setDate(curr.getDate() + 1)
+  let curr = startDate
+  while (curr <= endDate) {
+    dates.push(curr)
+    const next = shiftIsoDate(curr, 1)
+    if (next === curr) break
+    curr = next
   }
   return dates
 }
@@ -1542,10 +1738,13 @@ export async function getOfflineStockHistorySyncAction(params?: {
   const admin = getAdminClient()
 
   // 1. Determine authorized floors
-  const { data: allFloors } = await admin
+  const { data: allFloors, error: floorErr } = await admin
     .from('floors')
     .select('id, code, name')
     .eq('active', true)
+  if (floorErr) {
+    return { success: false, error: floorErr.message || 'Failed to load floors.' }
+  }
 
   const authorizedFloors = actor.isSiteAdmin
     ? (allFloors || [])
@@ -1556,23 +1755,14 @@ export async function getOfflineStockHistorySyncAction(params?: {
     targetFloorIds = targetFloorIds.filter((id: string) => params.floorIds!.includes(id))
   }
 
-  // 2. Rolling window: Past 1 Calendar Month through Future 1 Calendar Month
-  const toYMD = (d: Date) => {
-    const yr = d.getFullYear()
-    const mo = String(d.getMonth() + 1).padStart(2, '0')
-    const dy = String(d.getDate()).padStart(2, '0')
-    return `${yr}-${mo}-${dy}`
-  }
-
-  const now = new Date()
-  const todayDate = toYMD(now)
+  // 2. Rolling window anchored in Asia/Dhaka business timezone (Past 30 days through Today)
+  const todayDate = getDhakaTodayStr()
 
   let windowStartDate = params?.windowStartDate
   let windowEndDate = params?.windowEndDate
 
   if (!windowStartDate || !windowEndDate) {
-    const past = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30)
-    windowStartDate = toYMD(past)
+    windowStartDate = shiftIsoDate(todayDate, -30)
     windowEndDate = todayDate
   }
 
@@ -1617,48 +1807,84 @@ export async function getOfflineStockHistorySyncAction(params?: {
   const assignedNeedleCounts: Record<string, number> = {}
 
   try {
+    const needsNormal = targetCategories.includes('RUNNING') || targetCategories.includes('NEW')
+    const needsIdle = targetCategories.includes('IDLE')
+
+    const activeNormalIds = new Set<string>()
+    if (needsNormal) {
+      const nItems = await fetchAllRowsPaginated<any>(() =>
+        admin
+          .from('normal_needle_items')
+          .select('id')
+          .eq('active', true)
+          .order('id', { ascending: true })
+      )
+      for (const it of nItems) activeNormalIds.add(it.id)
+    }
+
+    const activeIdleIds = new Set<string>()
+    if (needsIdle) {
+      const iItems = await fetchAllRowsPaginated<any>(() =>
+        admin
+          .from('idle_needle_items')
+          .select('id')
+          .eq('active', true)
+          .order('id', { ascending: true })
+      )
+      for (const it of iItems) activeIdleIds.add(it.id)
+    }
+
     for (const cat of targetCategories) {
       const tables = getCategoryTableNames(cat)
+      const activeSet = cat === 'IDLE' ? activeIdleIds : activeNormalIds
 
-      // Step A: Load assigned needles for target floors
+      // Step A: Load assigned needles for target floors using current catalog assignment tables (SUSP-004)
       const floorAssignedMap = new Map<string, string[]>()
       if (cat === 'IDLE') {
-        const idleAssigns = await fetchAllRowsPaginated(() =>
+        const idleAssigns = await fetchAllRowsPaginated<any>(() =>
           admin
-            .from('needle_idle_floor_assignments')
-            .select('floor_id, needle_item_id')
+            .from('idle_needle_floor_assignments')
+            .select('id, floor_id, needle_item_id')
             .in('floor_id', targetFloorIds)
-            .eq('active', true)
+            .order('id', { ascending: true })
         )
         for (const a of idleAssigns) {
-          if (!floorAssignedMap.has(a.floor_id)) floorAssignedMap.set(a.floor_id, [])
-          floorAssignedMap.get(a.floor_id)!.push(a.needle_item_id)
+          if (!activeSet.has(a.needle_item_id)) continue
+          const list = floorAssignedMap.get(a.floor_id) || []
+          if (!list.includes(a.needle_item_id)) list.push(a.needle_item_id)
+          floorAssignedMap.set(a.floor_id, list)
         }
       } else {
         const entryType = cat === 'RUNNING' ? 'running' : 'new'
         let normAssigns: any[] = []
         try {
-          normAssigns = await fetchAllRowsPaginated(() =>
+          normAssigns = await fetchAllRowsPaginated<any>(() =>
             admin
-              .from('needle_floor_assignments')
-              .select('floor_id, needle_item_id')
+              .from('normal_needle_floor_assignments')
+              .select('id, floor_id, needle_item_id')
               .in('floor_id', targetFloorIds)
               .eq('entry_type', entryType)
-              .eq('active', true)
+              .order('id', { ascending: true })
           )
-        } catch {
-          // Fallback if entry_type column not present
-          normAssigns = await fetchAllRowsPaginated(() =>
-            admin
-              .from('needle_floor_assignments')
-              .select('floor_id, needle_item_id')
-              .in('floor_id', targetFloorIds)
-              .eq('active', true)
-          )
+        } catch (normAssignErr: any) {
+          // Fallback only if entry_type column is missing
+          if (normAssignErr?.code === '42703' || normAssignErr?.message?.includes('entry_type')) {
+            normAssigns = await fetchAllRowsPaginated<any>(() =>
+              admin
+                .from('normal_needle_floor_assignments')
+                .select('id, floor_id, needle_item_id')
+                .in('floor_id', targetFloorIds)
+                .order('id', { ascending: true })
+            )
+          } else {
+            throw normAssignErr
+          }
         }
         for (const a of normAssigns) {
-          if (!floorAssignedMap.has(a.floor_id)) floorAssignedMap.set(a.floor_id, [])
-          floorAssignedMap.get(a.floor_id)!.push(a.needle_item_id)
+          if (!activeSet.has(a.needle_item_id)) continue
+          const list = floorAssignedMap.get(a.floor_id) || []
+          if (!list.includes(a.needle_item_id)) list.push(a.needle_item_id)
+          floorAssignedMap.set(a.floor_id, list)
         }
       }
 
@@ -1668,12 +1894,13 @@ export async function getOfflineStockHistorySyncAction(params?: {
       }
 
       // Step B: Baseline balances before windowStartDate (< windowStartDate) with pagination
-      const priorTxRows = await fetchAllRowsPaginated(() =>
+      const priorTxRows = await fetchAllRowsPaginated<any>(() =>
         admin
           .from(tables.transactions)
-          .select('floor_id, needle_item_id, transaction_type, quantity')
+          .select('id, floor_id, needle_item_id, transaction_type, quantity')
           .in('floor_id', targetFloorIds)
           .lt('transaction_date', windowStartDate)
+          .order('id', { ascending: true })
       )
 
       const balanceMap = new Map<string, number>()
@@ -1708,25 +1935,45 @@ export async function getOfflineStockHistorySyncAction(params?: {
       }
 
       // Step C: All transactions in window [windowStartDate, windowEndDate] with pagination
-      const allTxInWindow = await fetchAllRowsPaginated(() =>
+      const allTxInWindow = await fetchAllRowsPaginated<any>(() =>
         admin
           .from(tables.transactions)
           .select('id, transaction_date, floor_id, needle_item_id, transaction_type, quantity, req_no, notes, updated_at')
           .in('floor_id', targetFloorIds)
           .gte('transaction_date', windowStartDate)
           .lte('transaction_date', windowEndDate)
+          .order('id', { ascending: true })
       )
 
-      // Step D: Sheet headers within the window
-      const allSheetsInWindow = await fetchAllRowsPaginated(() =>
-        admin
-          .from('needle_daily_sheets')
-          .select('id, entry_date, floor_id, category, req_no, status, updated_at')
-          .in('floor_id', targetFloorIds)
-          .eq('category', cat)
-          .gte('entry_date', windowStartDate)
-          .lte('entry_date', windowEndDate)
-      )
+      // Step D: Sheet headers within the window (tolerate 42703 if req_no not migrated yet)
+      let allSheetsInWindow: any[] = []
+      try {
+        allSheetsInWindow = await fetchAllRowsPaginated<any>(() =>
+          admin
+            .from('needle_daily_sheets')
+            .select('id, entry_date, floor_id, category, req_no, status, updated_at')
+            .in('floor_id', targetFloorIds)
+            .eq('category', cat)
+            .gte('entry_date', windowStartDate)
+            .lte('entry_date', windowEndDate)
+            .order('id', { ascending: true })
+        )
+      } catch (sheetErr: any) {
+        if (sheetErr?.code === '42703' || sheetErr?.message?.includes('req_no')) {
+          allSheetsInWindow = await fetchAllRowsPaginated<any>(() =>
+            admin
+              .from('needle_daily_sheets')
+              .select('id, entry_date, floor_id, category, status, updated_at')
+              .in('floor_id', targetFloorIds)
+              .eq('category', cat)
+              .gte('entry_date', windowStartDate)
+              .lte('entry_date', windowEndDate)
+              .order('id', { ascending: true })
+          )
+        } else {
+          throw sheetErr
+        }
+      }
 
       // Filter movements and sheet headers if incremental sync
       const changedTxRows = params?.since
@@ -1763,14 +2010,15 @@ export async function getOfflineStockHistorySyncAction(params?: {
       }
 
       // Step E: BNR records within the window
-      const bnrRows = await fetchAllRowsPaginated(() =>
+      const bnrRows = await fetchAllRowsPaginated<any>(() =>
         admin
           .from('needle_bnr_records')
-          .select('needle_item_id, record_date, floor_id, category, quantity')
+          .select('id, needle_item_id, record_date, floor_id, category, quantity')
           .in('floor_id', targetFloorIds)
           .eq('category', cat)
           .gte('record_date', windowStartDate)
           .lte('record_date', windowEndDate)
+          .order('id', { ascending: true })
       )
 
       const bnrMap = new Map<string, number>()

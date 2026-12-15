@@ -4,6 +4,7 @@ import { requireActiveAccount } from '@/lib/auth'
 import { hasPermission } from '@/lib/permissions'
 import { getAuthorizedContextAction } from '@/app/actions/daily-entry'
 import { getDailyReportData, getBatchDailyReportData } from '@/lib/reports/daily-report-service'
+import { canExportDailyCategory, canExportMonthlyCategory } from '@/lib/permissions/report-export'
 import {
   getMonthlyReportData,
   getBatchMonthlyReportData,
@@ -101,7 +102,7 @@ export async function getDailyReportAction(params: {
     }
   }
 
-  return await getDailyReportData(params)
+  return await getDailyReportData({ ...params, actor })
 }
 
 /**
@@ -137,6 +138,7 @@ export async function getAllFloorsDailyReportAction(params: {
     date: params.date,
     floorIds,
     categories: [params.category],
+    actor,
   })
 }
 
@@ -206,6 +208,7 @@ export async function getDailyStockReportDataAction(params: {
     date: params.date,
     floorIds: targetFloorIds,
     categories: categoriesToFetch,
+    actor,
   })
 
   if (!batchRes.success || !batchRes.data) {
@@ -243,20 +246,7 @@ export async function exportDailyStockExcelAction(params: {
 > {
   const actor = await requireActiveAccount()
 
-  const permKey =
-    params.category === 'NEW'
-      ? 'broken.daily_report.export_present_excel'
-      : params.category === 'IDLE'
-      ? 'idle.daily_report.export_present_excel'
-      : 'needle.daily_report.export_present_excel'
-
-  const hasPerm =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, permKey)) ||
-    (await hasPermission(actor.profile.id, 'daily_report.export_present_excel')) ||
-    (await hasPermission(actor.profile.id, 'needle.daily_report.export')) ||
-    (await hasPermission(actor.profile.id, 'broken.daily_report.export')) ||
-    (await hasPermission(actor.profile.id, 'idle.daily_report.export'))
+  const hasPerm = canExportDailyCategory(actor, params.category)
 
   if (!hasPerm) {
     return { success: false, error: 'Forbidden: Present balance export permission denied.' }
@@ -591,20 +581,7 @@ export async function exportMonthlyStockExcelAction(params: {
 > {
   const actor = await requireActiveAccount()
 
-  const permKey =
-    params.category === 'NEW'
-      ? 'broken.monthly_report.export_excel'
-      : params.category === 'IDLE'
-      ? 'idle.monthly_report.export_excel'
-      : 'needle.monthly_report.export_excel'
-
-  const hasPerm =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, permKey)) ||
-    (await hasPermission(actor.profile.id, 'monthly_report.export_excel')) ||
-    (await hasPermission(actor.profile.id, 'needle.monthly_report.export')) ||
-    (await hasPermission(actor.profile.id, 'broken.monthly_report.export')) ||
-    (await hasPermission(actor.profile.id, 'idle.monthly_report.export'))
+  const hasPerm = canExportMonthlyCategory(actor, params.category)
 
   if (!hasPerm) {
     return { success: false, error: 'Forbidden: Monthly report export permission denied.' }

@@ -14,6 +14,7 @@ import {
   Disc,
 } from 'lucide-react'
 import type { DailyEntryCategory, Floor } from '@/types'
+import { getDhakaBusinessDateParts, getDhakaTodayStr } from '@/lib/date/dhaka'
 import type {
   DashboardData,
   DashboardFilters,
@@ -58,7 +59,7 @@ export function DashboardClient({
   initialDate,
 }: DashboardClientProps) {
   const [initYear, initMonth] = React.useMemo(() => {
-    const parts = (initialDate || new Date().toISOString().slice(0, 10)).split('-')
+    const parts = (initialDate || getDhakaTodayStr()).split('-')
     return [parseInt(parts[0], 10), parseInt(parts[1], 10)]
   }, [initialDate])
 
@@ -78,12 +79,13 @@ export function DashboardClient({
       return 'NEW'
     })
 
+  const dhakaNow = React.useMemo(() => getDhakaBusinessDateParts(), [])
   const [filters, setFilters] = React.useState<DashboardFilters>({
-    date: initialDate || new Date().toISOString().slice(0, 10),
+    date: initialDate || dhakaNow.date,
     floorId: 'all',
     category: 'ALL',
-    month: !isNaN(initMonth) ? initMonth : new Date().getMonth() + 1,
-    year: !isNaN(initYear) ? initYear : new Date().getFullYear(),
+    month: !isNaN(initMonth) ? initMonth : dhakaNow.month,
+    year: !isNaN(initYear) ? initYear : dhakaNow.year,
   })
 
   const [dashboardData, setDashboardData] = React.useState<DashboardData | null>(null)

@@ -1,6 +1,7 @@
 import { getAdminClient } from '@/lib/supabase/admin'
 import { requireActiveAccount } from '@/lib/auth'
 import { getDailyEntrySheetAction } from '@/app/actions/daily-entry'
+import { fetchAllRowsPaginated } from '@/lib/supabase/pagination'
 import type {
   ActionResult,
   DailyEntryCategory,
@@ -130,14 +131,7 @@ export async function getDailyReportData(params: {
   category: DailyEntryCategory
   actor?: any
 }): Promise<ActionResult<DailyReportData>> {
-  let actor = params.actor
-  if (!actor) {
-    try {
-      actor = await requireActiveAccount()
-    } catch {
-      actor = { profile: { name: 'System Operator' }, isSiteAdmin: true }
-    }
-  }
+  const actor = params.actor ?? (await requireActiveAccount())
   const admin = getAdminClient()
 
   // 1. Authoritative Daily Entry Sheet Rows & Balances
@@ -300,36 +294,7 @@ export async function getDailyReportData(params: {
   }
 }
 
-/**
- * Generic helper to fetch all rows using Supabase range pagination.
- * Ensures queries returning >1000 rows (PostgREST max_rows default) are not truncated.
- * pageSize defaults to 500 records.
- */
-export async function fetchAllRowsPaginated<T>(
-  buildQuery: () => any,
-  pageSize = 500
-): Promise<T[]> {
-  const allRows: T[] = []
-  let from = 0
-
-  while (true) {
-    const to = from + pageSize - 1
-    const { data, error } = await buildQuery().range(from, to)
-    if (error) {
-      throw error
-    }
-    if (!data || data.length === 0) {
-      break
-    }
-    allRows.push(...data)
-    if (data.length < pageSize) {
-      break
-    }
-    from += pageSize
-  }
-
-  return allRows
-}
+export { fetchAllRowsPaginated }
 
 /**
  * HIGH-PERFORMANCE BATCH REPORT SERVICE (Steps 1 + 2 + 3)
@@ -346,14 +311,7 @@ export async function getBatchDailyReportData(params: {
     return { success: true, data: [] }
   }
 
-  let actor = params.actor
-  if (!actor) {
-    try {
-      actor = await requireActiveAccount()
-    } catch {
-      actor = { profile: { name: 'System Operator' }, isSiteAdmin: true }
-    }
-  }
+  const actor = params.actor ?? (await requireActiveAccount())
   const admin = getAdminClient()
 
   try {
@@ -500,15 +458,32 @@ export async function getBatchDailyReportData(params: {
     // ─────────────────────────────────────────────────────────────────────────
     // STEP 3B: Batch Daily Sheet Headers & Operator Profiles
     // ─────────────────────────────────────────────────────────────────────────
-    const sheetRows = await fetchAllRowsPaginated<any>(() =>
-      admin
-        .from('needle_daily_sheets')
-        .select('id, floor_id, category, status, entry_date, created_by, profiles!needle_daily_sheets_created_by_fkey(name)')
-        .eq('entry_date', params.date)
-        .in('floor_id', params.floorIds)
-        .in('category', params.categories)
-        .order('id', { ascending: true })
-    )
+    let sheetRows: any[] = []
+    try {
+      sheetRows = await fetchAllRowsPaginated<any>(() =>
+        admin
+          .from('needle_daily_sheets')
+          .select('id, floor_id, category, status, entry_date, req_no, created_by, profiles!needle_daily_sheets_created_by_fkey(name)')
+          .eq('entry_date', params.date)
+          .in('floor_id', params.floorIds)
+          .in('category', params.categories)
+          .order('id', { ascending: true })
+      )
+    } catch (sheetErr: any) {
+      if (sheetErr?.code === '42703' || sheetErr?.message?.includes('req_no')) {
+        sheetRows = await fetchAllRowsPaginated<any>(() =>
+          admin
+            .from('needle_daily_sheets')
+            .select('id, floor_id, category, status, entry_date, created_by, profiles!needle_daily_sheets_created_by_fkey(name)')
+            .eq('entry_date', params.date)
+            .in('floor_id', params.floorIds)
+            .in('category', params.categories)
+            .order('id', { ascending: true })
+        )
+      } else {
+        throw sheetErr
+      }
+    }
 
     const sheetMap = new Map<
       string,
@@ -520,7 +495,7 @@ export async function getBatchDailyReportData(params: {
       sheetMap.set(key, {
         id: s.id,
         status: s.status || 'draft',
-        req_no: null,
+        req_no: s.req_no ?? null,
         operatorName: (s.profiles as any)?.name || null,
       })
     }

@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import type { DailyReportData } from '@/types'
 import { formatFloorDisplayName } from './report-utils'
+import { getDhakaTodayStr } from '@/lib/date/dhaka'
 
 export interface MultiReportPdfOptions {
   includeSummary?: boolean
@@ -501,7 +502,7 @@ export function generateMultiReportPresentBalancePDF(
 
   const includeSummary = options?.includeSummary === true
   const reportDate =
-    options?.date || reports[0]?.date || new Date().toISOString().slice(0, 10)
+    options?.date || reports[0]?.date || getDhakaTodayStr()
 
   if (includeSummary) {
     // 1. Render Summary report section as first page
