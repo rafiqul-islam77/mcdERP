@@ -190,6 +190,7 @@ function setupMockSupabase({ initialTransactions = [] } = {}) {
         lte(k, v) { filters.push([k, v, '<=']); return q },
         gte(k, v) { filters.push([k, v, '>=']); return q },
         is(k, v) { return q },
+        order() { return q },
         range(s, e) { start = s; end = e; return q },
         maybeSingle() { single = true; return q },
         single() { single = true; return q },

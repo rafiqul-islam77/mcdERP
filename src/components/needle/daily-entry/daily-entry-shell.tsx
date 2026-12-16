@@ -39,7 +39,16 @@ import {
   saveOfflineStockHistoryToCache,
 } from '@/lib/offline/daily-entry-db'
 import {
+  SYNC_BROADCAST_CHANNEL,
+  broadcastDailyEntrySyncComplete,
+  classifySyncError,
+  computeRetryDelayMs,
+  isOperationDueForAutoRetry,
+  runWithSyncScopeLock,
+} from '@/lib/offline/sync-reliability'
+import {
   batchSyncDailyEntryAction,
+  checkDailyEntryOperationStatusAction,
   getAuthorizedContextAction,
   getAuthorizedNeedleMasterCacheAction,
   getDailyEntrySheetAction,
@@ -293,8 +302,16 @@ export function DailyEntryShell({
     if (!currentSheetKey) return
     try {
       const ops = await getPendingOperations(currentSheetKey)
-      const pending = ops.filter((o: PendingSyncOperation) => o.status === 'pending' || o.status === 'syncing' || o.status === 'failed')
+      const pending = ops.filter(
+        (o: PendingSyncOperation) =>
+          o.status === 'pending' ||
+          o.status === 'syncing' ||
+          o.status === 'uncertain' ||
+          o.status === 'failed'
+      )
+      const uncertain = ops.filter((o: PendingSyncOperation) => o.status === 'uncertain')
       const conflicts = ops.filter((o: PendingSyncOperation) => o.status === 'conflict')
+      const failed = ops.filter((o: PendingSyncOperation) => o.status === 'failed')
       setPendingCount(pending.length)
       setConflictCount(conflicts.length)
       setConflictList(conflicts)
@@ -302,6 +319,10 @@ export function DailyEntryShell({
         setSaveStatus('offline')
       } else if (conflicts.length > 0) {
         setSaveStatus('conflict')
+      } else if (uncertain.length > 0) {
+        setSaveStatus('uncertain')
+      } else if (failed.length > 0) {
+        setSaveStatus('error')
       } else if (pending.length > 0) {
         setSaveStatus('syncing')
       } else {
@@ -310,152 +331,348 @@ export function DailyEntryShell({
     } catch {}
   }, [currentSheetKey])
 
-  // Drain pending sync queue to Supabase
-  const drainPendingQueue = React.useCallback(async () => {
-    if (!currentSheetKey || isSyncingRef.current) return
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setSaveStatus('offline')
-      return
-    }
-
-    try {
-      const ops = await getPendingOperations(currentSheetKey)
-      const pending = ops.filter((o: PendingSyncOperation) => o.status === 'pending' || o.status === 'failed')
-
-      if (pending.length === 0) {
-        const remainingConflicts = ops.filter((o: PendingSyncOperation) => o.status === 'conflict')
-        setConflictCount(remainingConflicts.length)
-        if (remainingConflicts.length > 0) {
-          setSaveStatus('conflict')
-        } else {
-          setPendingCount(0)
-          setSaveStatus(lastSavedAtRef.current ? 'saved' : 'idle')
-          await clearSyncedDraftIfClean(currentSheetKey)
-        }
+  // Drain pending sync queue to Supabase with multi-tab lock, uncertain receipt verification & backoff
+  const drainPendingQueue = React.useCallback(
+    async (options?: { force?: boolean }) => {
+      if (!currentSheetKey || !user?.profile?.id || isSyncingRef.current) return
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setSaveStatus('offline')
         return
       }
 
-      isSyncingRef.current = true
-      setSaveStatus('syncing')
-      setPendingCount(pending.length)
+      const force = Boolean(options?.force)
 
-      const opIds = pending.map((o: PendingSyncOperation) => o.id)
-      await updateOperationsStatus(opIds, 'syncing')
+      await runWithSyncScopeLock(currentSheetKey, async () => {
+        if (isSyncingRef.current) return
+        try {
+          const ops = await getPendingOperations(currentSheetKey)
+          const nowMs = Date.now()
+          const dueOps = ops.filter(
+            (o: PendingSyncOperation) =>
+              o.status === 'pending' ||
+              ((o.status === 'uncertain' || o.status === 'failed') &&
+                (force || isOperationDueForAutoRetry(o, nowMs)))
+          )
 
-      const res = await batchSyncDailyEntryAction({
-        date,
-        floorId,
-        category,
-        operations: pending.map((o: PendingSyncOperation) => ({
-          id: o.id,
-          client_operation_id: o.client_operation_id,
-          needle_item_id: o.needle_item_id,
-          field: o.field,
-          value: o.value,
-          req_no: o.req_no,
-        })),
-      })
-
-      if (res.success && res.data) {
-        const confirmedIds: string[] = []
-        for (const r of res.data.results) {
-          if (r.success) {
-            confirmedIds.push(r.id)
-          } else if (r.isConflict) {
-            await markOperationConflict(r.id, r.error || 'Stock conflict detected.', r.availableStock)
-          } else {
-            await updateOperationsStatus([r.id], 'failed', r.error)
+          if (dueOps.length === 0) {
+            const remainingConflicts = ops.filter(
+              (o: PendingSyncOperation) => o.status === 'conflict'
+            )
+            const remainingUncertain = ops.filter(
+              (o: PendingSyncOperation) => o.status === 'uncertain'
+            )
+            const remainingFailed = ops.filter(
+              (o: PendingSyncOperation) => o.status === 'failed'
+            )
+            const remainingPending = ops.filter(
+              (o: PendingSyncOperation) => o.status === 'pending' || o.status === 'syncing'
+            )
+            setConflictCount(remainingConflicts.length)
+            setPendingCount(
+              remainingUncertain.length + remainingFailed.length + remainingPending.length
+            )
+            if (remainingConflicts.length > 0) {
+              setSaveStatus('conflict')
+            } else if (remainingUncertain.length > 0) {
+              setSaveStatus('uncertain')
+            } else if (remainingFailed.length > 0) {
+              setSaveStatus('error')
+            } else if (remainingPending.length > 0) {
+              setSaveStatus('syncing')
+            } else {
+              setPendingCount(0)
+              setSaveStatus(lastSavedAtRef.current ? 'saved' : 'idle')
+              await clearSyncedDraftIfClean(currentSheetKey)
+            }
+            return
           }
-        }
 
-        if (confirmedIds.length > 0) {
-          await removeConfirmedOperations(confirmedIds)
-        }
+          isSyncingRef.current = true
+          setSaveStatus('syncing')
+          setPendingCount(
+            ops.filter((o: PendingSyncOperation) => o.status !== 'conflict').length
+          )
 
-        // Apply server recalculated requisition number and rows
-        if (res.data.requisitionNo) {
-          setSheetReqNo(res.data.requisitionNo)
-        }
-
-        if (res.data.rows && res.data.rows.length > 0) {
-          let updatedRows = res.data.rows
-          try {
-            const remainingOps = await getPendingOperations(currentSheetKey)
-            const activeOpMap = new Map<string, number>()
-            for (const op of remainingOps) {
-              if (op.status === 'pending' || op.status === 'failed' || op.status === 'conflict') {
-                activeOpMap.set(`${op.needle_item_id}-${op.field}`, op.value)
-              }
-            }
-            if (activeOpMap.size > 0) {
-              updatedRows = updatedRows.map((r) => {
-                const dvldKey = `${r.needle_item_id}-delivery`
-                const rcvdKey = `${r.needle_item_id}-received`
-                const bnrKey = `${r.needle_item_id}-bnr`
-                const dvld = activeOpMap.has(dvldKey) ? activeOpMap.get(dvldKey)! : r.delivery
-                const rcvd = activeOpMap.has(rcvdKey) ? activeOpMap.get(rcvdKey)! : r.received
-                const bnr = activeOpMap.has(bnrKey) ? activeOpMap.get(bnrKey)! : r.bnr
-                const present = computePresentBalance({
-                  previous: r.previous,
-                  received: rcvd,
-                  delivery: dvld,
-                  transfer_in: r.transfer_in,
-                  transfer_out: r.transfer_out,
-                  adjustment: r.adjustment,
-                })
-                return { ...r, delivery: dvld, received: rcvd, bnr, present }
+          // Step 1: Resolve any 'uncertain' operations against server durable receipts BEFORE replay
+          const uncertainOps = dueOps.filter(
+            (o: PendingSyncOperation) => o.status === 'uncertain'
+          )
+          if (uncertainOps.length > 0) {
+            try {
+              const statusRes = await checkDailyEntryOperationStatusAction({
+                date,
+                floorId,
+                category,
+                operationIds: uncertainOps.map((o) => o.client_operation_id),
               })
-            }
-          } catch {}
 
-          setRows(updatedRows)
-          if (user?.profile?.id) {
-            saveSheetSnapshotToCache({
-              userId: user.profile.id,
+              if (!statusRes.success || !statusRes.data) {
+                const classified = classifySyncError(
+                  statusRes.error || 'Unable to verify uncertain saves.'
+                )
+                const delay = computeRetryDelayMs(
+                  (uncertainOps[0]?.retry_count || 0) + 1,
+                  classified.kind
+                )
+                await updateOperationsStatus(
+                  uncertainOps.map((o) => o.id),
+                  classified.statusForQueue === 'conflict'
+                    ? 'failed'
+                    : classified.statusForQueue,
+                  classified.message,
+                  {
+                    failureKind: classified.kind,
+                    nextRetryAt: delay ? Date.now() + delay : null,
+                  }
+                )
+                setSaveStatus(
+                  classified.statusForQueue === 'uncertain' ? 'uncertain' : 'error'
+                )
+                setSaveError(classified.message)
+                return
+              }
+
+              const committedSet = new Set(statusRes.data.committedOperationIds)
+              const alreadyCommittedIds = uncertainOps
+                .filter((o) => committedSet.has(o.client_operation_id))
+                .map((o) => o.id)
+              const notCommittedIds = uncertainOps
+                .filter((o) => !committedSet.has(o.client_operation_id))
+                .map((o) => o.id)
+
+              if (alreadyCommittedIds.length > 0) {
+                await removeConfirmedOperations(alreadyCommittedIds)
+              }
+              if (notCommittedIds.length > 0) {
+                await updateOperationsStatus(notCommittedIds, 'pending')
+              }
+            } catch (verifyErr: unknown) {
+              const classified = classifySyncError(verifyErr, {
+                isNetworkException: true,
+              })
+              const delay = computeRetryDelayMs(
+                (uncertainOps[0]?.retry_count || 0) + 1,
+                classified.kind
+              )
+              await updateOperationsStatus(
+                uncertainOps.map((o) => o.id),
+                'uncertain',
+                classified.message,
+                {
+                  failureKind: classified.kind,
+                  nextRetryAt: delay ? Date.now() + delay : null,
+                }
+              )
+              setSaveStatus('uncertain')
+              setSaveError(classified.message)
+              return
+            }
+          }
+
+          // Re-read pending ops after uncertain reconciliation
+          const freshOps = await getPendingOperations(currentSheetKey)
+          const opsToUpload = freshOps.filter(
+            (o: PendingSyncOperation) =>
+              o.status === 'pending' ||
+              (o.status === 'failed' && (force || isOperationDueForAutoRetry(o, Date.now())))
+          )
+
+          if (opsToUpload.length === 0) {
+            await refreshQueueCounts()
+            await clearSyncedDraftIfClean(currentSheetKey)
+            if ((await getPendingOperations(currentSheetKey)).length === 0) {
+              setLastSavedAt(new Date())
+              setSaveStatus('saved')
+              setSaveError(null)
+              loadSheetDataRef.current().catch(() => {})
+            }
+            return
+          }
+
+          const opIds = opsToUpload.map((o: PendingSyncOperation) => o.id)
+          await updateOperationsStatus(opIds, 'syncing')
+
+          try {
+            const res = await batchSyncDailyEntryAction({
               date,
               floorId,
               category,
-              rows: updatedRows,
-              requisitionNo: res.data.requisitionNo || sheetReqNoRef.current || null,
-            }).catch(() => {})
+              operations: opsToUpload.map((o: PendingSyncOperation) => ({
+                id: o.id,
+                client_operation_id: o.client_operation_id,
+                needle_item_id: o.needle_item_id,
+                field: o.field,
+                value: o.value,
+                req_no: o.req_no,
+              })),
+            })
+
+            if (res.success && res.data) {
+              const confirmedIds: string[] = []
+              for (const r of res.data.results) {
+                if (r.success) {
+                  confirmedIds.push(r.id)
+                } else if (r.isConflict) {
+                  await markOperationConflict(
+                    r.id,
+                    r.error || 'Stock conflict detected.',
+                    r.availableStock
+                  )
+                } else {
+                  const matchedOp = opsToUpload.find((o) => o.id === r.id)
+                  const classified = classifySyncError(r.error || 'Operation failed')
+                  const delay = computeRetryDelayMs(
+                    (matchedOp?.retry_count || 0) + 1,
+                    classified.kind
+                  )
+                  await updateOperationsStatus(
+                    [r.id],
+                    classified.statusForQueue === 'conflict'
+                      ? 'failed'
+                      : classified.statusForQueue,
+                    classified.message,
+                    {
+                      failureKind: classified.kind,
+                      nextRetryAt: delay ? Date.now() + delay : null,
+                    }
+                  )
+                }
+              }
+
+              if (confirmedIds.length > 0) {
+                await removeConfirmedOperations(confirmedIds)
+              }
+
+              if (res.data.requisitionNo) {
+                setSheetReqNo(res.data.requisitionNo)
+              }
+
+              if (res.data.rows && res.data.rows.length > 0) {
+                let updatedRows = res.data.rows
+                try {
+                  const remainingOps = await getPendingOperations(currentSheetKey)
+                  const activeOpMap = new Map<string, number>()
+                  for (const op of remainingOps) {
+                    if (
+                      op.status === 'pending' ||
+                      op.status === 'uncertain' ||
+                      op.status === 'failed' ||
+                      op.status === 'conflict'
+                    ) {
+                      activeOpMap.set(`${op.needle_item_id}-${op.field}`, op.value)
+                    }
+                  }
+                  if (activeOpMap.size > 0) {
+                    updatedRows = updatedRows.map((r) => {
+                      const dvldKey = `${r.needle_item_id}-delivery`
+                      const rcvdKey = `${r.needle_item_id}-received`
+                      const bnrKey = `${r.needle_item_id}-bnr`
+                      const dvld = activeOpMap.has(dvldKey) ? activeOpMap.get(dvldKey)! : r.delivery
+                      const rcvd = activeOpMap.has(rcvdKey) ? activeOpMap.get(rcvdKey)! : r.received
+                      const bnr = activeOpMap.has(bnrKey) ? activeOpMap.get(bnrKey)! : r.bnr
+                      const present = computePresentBalance({
+                        previous: r.previous,
+                        received: rcvd,
+                        delivery: dvld,
+                        transfer_in: r.transfer_in,
+                        transfer_out: r.transfer_out,
+                        adjustment: r.adjustment,
+                      })
+                      return { ...r, delivery: dvld, received: rcvd, bnr, present }
+                    })
+                  }
+                } catch {}
+
+                setRows(updatedRows)
+                saveSheetSnapshotToCache({
+                  userId: user.profile.id,
+                  date,
+                  floorId,
+                  category,
+                  rows: updatedRows,
+                  requisitionNo: res.data.requisitionNo || sheetReqNoRef.current || null,
+                }).catch(() => {})
+              }
+
+              const remaining = await getPendingOperations(currentSheetKey)
+              const activeUnconfirmed = remaining.filter(
+                (o: PendingSyncOperation) => o.status === 'pending' || o.status === 'failed'
+              )
+              const remainingUncertain = remaining.filter(
+                (o: PendingSyncOperation) => o.status === 'uncertain'
+              )
+              const conflicts = remaining.filter(
+                (o: PendingSyncOperation) => o.status === 'conflict'
+              )
+
+              setPendingCount(activeUnconfirmed.length + remainingUncertain.length)
+              setConflictCount(conflicts.length)
+              setConflictList(conflicts)
+
+              if (conflicts.length > 0) {
+                setSaveStatus('conflict')
+                setSaveError(conflicts[0].error || 'Stock conflict')
+              } else if (remainingUncertain.length > 0) {
+                setSaveStatus('uncertain')
+                setSaveError(
+                  remainingUncertain[0].error || 'Awaiting server receipt confirmation'
+                )
+              } else if (activeUnconfirmed.length > 0) {
+                setSaveStatus('error')
+                setSaveError(activeUnconfirmed[0].error || 'Some items failed to sync')
+              } else {
+                setLastSavedAt(new Date())
+                setSaveStatus('saved')
+                setSaveError(null)
+                await clearSyncedDraftIfClean(currentSheetKey)
+              }
+
+              broadcastDailyEntrySyncComplete(user.profile.id, currentSheetKey)
+            } else {
+              const classified = classifySyncError(res.error || 'Sync failed')
+              const delay = computeRetryDelayMs(
+                (opsToUpload[0]?.retry_count || 0) + 1,
+                classified.kind
+              )
+              await updateOperationsStatus(
+                opIds,
+                classified.statusForQueue === 'conflict'
+                  ? 'failed'
+                  : classified.statusForQueue,
+                classified.message,
+                {
+                  failureKind: classified.kind,
+                  nextRetryAt: delay ? Date.now() + delay : null,
+                }
+              )
+              setSaveStatus(
+                classified.statusForQueue === 'uncertain' ? 'uncertain' : 'error'
+              )
+              setSaveError(classified.message)
+            }
+          } catch (batchErr: unknown) {
+            // Network drop / timeout after submit: mark 'uncertain' so next sync checks receipts BEFORE replay
+            const classified = classifySyncError(batchErr, { isNetworkException: true })
+            const delay = computeRetryDelayMs(
+              (opsToUpload[0]?.retry_count || 0) + 1,
+              classified.kind
+            )
+            await updateOperationsStatus(opIds, 'uncertain', classified.message, {
+              failureKind: 'uncertain',
+              nextRetryAt: delay ? Date.now() + delay : null,
+            })
+            setSaveStatus('uncertain')
+            setSaveError(classified.message)
           }
+        } finally {
+          isSyncingRef.current = false
         }
+      })
+    },
+    [currentSheetKey, date, floorId, category, user?.profile?.id, refreshQueueCounts]
+  )
 
-        setLastSavedAt(new Date())
-
-        // Re-check remaining queue items
-        const remaining = await getPendingOperations(currentSheetKey)
-        const activeUnconfirmed = remaining.filter((o: PendingSyncOperation) => o.status === 'pending' || o.status === 'failed')
-        const conflicts = remaining.filter((o: PendingSyncOperation) => o.status === 'conflict')
-
-        setPendingCount(activeUnconfirmed.length)
-        setConflictCount(conflicts.length)
-        setConflictList(conflicts)
-
-        if (conflicts.length > 0) {
-          setSaveStatus('conflict')
-          setSaveError(conflicts[0].error || 'Stock conflict')
-        } else if (activeUnconfirmed.length > 0) {
-          setSaveStatus('error')
-        } else {
-          setSaveStatus('saved')
-          setSaveError(null)
-          await clearSyncedDraftIfClean(currentSheetKey)
-        }
-      } else {
-        await updateOperationsStatus(opIds, 'failed', res.error)
-        setSaveStatus('error')
-        setSaveError(res.error || 'Sync failed')
-      }
-    } catch (err: any) {
-      setSaveStatus('error')
-      setSaveError(err.message || 'Sync error')
-    } finally {
-      isSyncingRef.current = false
-    }
-  }, [currentSheetKey, date, floorId, category])
-
-  // Synchronize pending operations for other sheets (belonging to current user)
+  // Synchronize pending operations for other sheets (belonging strictly to current user)
   const isSyncingOtherSheetsRef = React.useRef(false)
   const drainAllUserPendingOps = React.useCallback(async () => {
     if (isSyncingOtherSheetsRef.current || !user?.profile?.id) return
@@ -464,12 +681,16 @@ export function DailyEntryShell({
     try {
       isSyncingOtherSheetsRef.current = true
       const allOps = await getPendingOperations()
-      // Group by sheet_key, filtering only pending or failed operations belonging to current user
+      const nowMs = Date.now()
       const otherSheetMap = new Map<string, PendingSyncOperation[]>()
       for (const op of allOps) {
-        if (op.sheet_key === currentSheetKey) continue // Current sheet is handled by drainPendingQueue
-        if (op.user_id && op.user_id !== user.profile.id) continue
-        if (op.status === 'pending' || op.status === 'failed') {
+        if (op.sheet_key === currentSheetKey) continue
+        if (op.user_id !== user.profile.id) continue
+        if (
+          op.status === 'pending' ||
+          ((op.status === 'uncertain' || op.status === 'failed') &&
+            isOperationDueForAutoRetry(op, nowMs))
+        ) {
           const list = otherSheetMap.get(op.sheet_key) || []
           list.push(op)
           otherSheetMap.set(op.sheet_key, list)
@@ -478,53 +699,133 @@ export function DailyEntryShell({
 
       for (const [sKey, sOps] of otherSheetMap.entries()) {
         if (sOps.length === 0) continue
-        const opIds = sOps.map((o) => o.id)
-        await updateOperationsStatus(opIds, 'syncing')
-
         const firstOp = sOps[0]
         const targetDate = firstOp.entry_date
         const targetFloorId = firstOp.floor_id
         const targetCategory = firstOp.category
-
         if (!targetDate || !targetFloorId || !targetCategory) continue
 
-        try {
-          const res = await batchSyncDailyEntryAction({
-            date: targetDate,
-            floorId: targetFloorId,
-            category: targetCategory,
-            operations: sOps.map((o) => ({
-              id: o.id,
-              client_operation_id: o.client_operation_id,
-              needle_item_id: o.needle_item_id,
-              field: o.field,
-              value: o.value,
-              req_no: o.req_no,
-            })),
-          })
-
-          if (res.success && res.data) {
-            const confirmedIds: string[] = []
-            for (const r of res.data.results) {
-              if (r.success) {
-                confirmedIds.push(r.id)
-              } else if (r.isConflict) {
-                await markOperationConflict(r.id, r.error || 'Stock conflict detected.', r.availableStock)
-              } else {
-                await updateOperationsStatus([r.id], 'failed', r.error)
-              }
+        await runWithSyncScopeLock(sKey, async () => {
+          // Verify uncertain operations before replay
+          const uncertainOps = sOps.filter((o) => o.status === 'uncertain')
+          if (uncertainOps.length > 0) {
+            try {
+              const statusRes = await checkDailyEntryOperationStatusAction({
+                date: targetDate,
+                floorId: targetFloorId,
+                category: targetCategory,
+                operationIds: uncertainOps.map((o) => o.client_operation_id),
+              })
+              if (!statusRes.success || !statusRes.data) return
+              const committedSet = new Set(statusRes.data.committedOperationIds)
+              const committedIds = uncertainOps
+                .filter((o) => committedSet.has(o.client_operation_id))
+                .map((o) => o.id)
+              const unfoundIds = uncertainOps
+                .filter((o) => !committedSet.has(o.client_operation_id))
+                .map((o) => o.id)
+              if (committedIds.length > 0) await removeConfirmedOperations(committedIds)
+              if (unfoundIds.length > 0) await updateOperationsStatus(unfoundIds, 'pending')
+            } catch {
+              return
             }
-
-            if (confirmedIds.length > 0) {
-              await removeConfirmedOperations(confirmedIds)
-            }
-            await clearSyncedDraftIfClean(sKey)
-          } else {
-            await updateOperationsStatus(opIds, 'failed', res.error)
           }
-        } catch (sErr: any) {
-          await updateOperationsStatus(opIds, 'failed', sErr.message || 'Sync error')
-        }
+
+          const latestOps = (await getPendingOperations(sKey)).filter(
+            (o) =>
+              o.user_id === user.profile.id &&
+              (o.status === 'pending' ||
+                (o.status === 'failed' && isOperationDueForAutoRetry(o, Date.now())))
+          )
+          if (latestOps.length === 0) {
+            await clearSyncedDraftIfClean(sKey)
+            return
+          }
+
+          const opIds = latestOps.map((o) => o.id)
+          await updateOperationsStatus(opIds, 'syncing')
+
+          try {
+            const res = await batchSyncDailyEntryAction({
+              date: targetDate,
+              floorId: targetFloorId,
+              category: targetCategory,
+              operations: latestOps.map((o) => ({
+                id: o.id,
+                client_operation_id: o.client_operation_id,
+                needle_item_id: o.needle_item_id,
+                field: o.field,
+                value: o.value,
+                req_no: o.req_no,
+              })),
+            })
+
+            if (res.success && res.data) {
+              const confirmedIds: string[] = []
+              for (const r of res.data.results) {
+                if (r.success) {
+                  confirmedIds.push(r.id)
+                } else if (r.isConflict) {
+                  await markOperationConflict(
+                    r.id,
+                    r.error || 'Stock conflict detected.',
+                    r.availableStock
+                  )
+                } else {
+                  const matchedOp = latestOps.find((o) => o.id === r.id)
+                  const classified = classifySyncError(r.error || 'Operation failed')
+                  const delay = computeRetryDelayMs(
+                    (matchedOp?.retry_count || 0) + 1,
+                    classified.kind
+                  )
+                  await updateOperationsStatus(
+                    [r.id],
+                    classified.statusForQueue === 'conflict'
+                      ? 'failed'
+                      : classified.statusForQueue,
+                    classified.message,
+                    {
+                      failureKind: classified.kind,
+                      nextRetryAt: delay ? Date.now() + delay : null,
+                    }
+                  )
+                }
+              }
+
+              if (confirmedIds.length > 0) {
+                await removeConfirmedOperations(confirmedIds)
+              }
+              await clearSyncedDraftIfClean(sKey)
+            } else {
+              const classified = classifySyncError(res.error || 'Sync failed')
+              const delay = computeRetryDelayMs(
+                (latestOps[0]?.retry_count || 0) + 1,
+                classified.kind
+              )
+              await updateOperationsStatus(
+                opIds,
+                classified.statusForQueue === 'conflict'
+                  ? 'failed'
+                  : classified.statusForQueue,
+                classified.message,
+                {
+                  failureKind: classified.kind,
+                  nextRetryAt: delay ? Date.now() + delay : null,
+                }
+              )
+            }
+          } catch (sErr: unknown) {
+            const classified = classifySyncError(sErr, { isNetworkException: true })
+            const delay = computeRetryDelayMs(
+              (latestOps[0]?.retry_count || 0) + 1,
+              classified.kind
+            )
+            await updateOperationsStatus(opIds, 'uncertain', classified.message, {
+              failureKind: 'uncertain',
+              nextRetryAt: delay ? Date.now() + delay : null,
+            })
+          }
+        })
       }
     } catch (err) {
       console.warn('[drainAllUserPendingOps] error:', err)
@@ -534,6 +835,18 @@ export function DailyEntryShell({
   }, [currentSheetKey, user?.profile?.id])
 
   const loadSheetDataRef = React.useRef<() => Promise<void>>(async () => {})
+  const realtimeReloadTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scheduleCoalescedReload = React.useCallback(() => {
+    if (realtimeReloadTimerRef.current) {
+      clearTimeout(realtimeReloadTimerRef.current)
+    }
+    realtimeReloadTimerRef.current = setTimeout(() => {
+      realtimeReloadTimerRef.current = null
+      loadSheetDataRef.current().catch(() => {})
+    }, 350)
+  }, [])
+
+  const inFlightSheetLoadRef = React.useRef<{ key: string; promise: Promise<void> } | null>(null)
 
   const loadSheetData = React.useCallback(async () => {
     if (!floorId || !category || !date) {
@@ -542,12 +855,19 @@ export function DailyEntryShell({
       setSheetReqNo(null)
       return
     }
-    setLoading(true)
-    setSaveError(null)
-    setRows([]) // Reset state when date/floor/category changes to avoid stale carryover (Section 20)
-    setSheetReqNo(null)
-    setCoverageIncomplete(false)
-    setCoverageError(null)
+
+    const loadKey = `${user?.profile?.id || 'anon'}:${date}:${floorId}:${category}`
+    if (inFlightSheetLoadRef.current && inFlightSheetLoadRef.current.key === loadKey) {
+      return inFlightSheetLoadRef.current.promise
+    }
+
+    const runLoad = async () => {
+      setLoading(true)
+      setSaveError(null)
+      setRows([]) // Reset state when date/floor/category changes to avoid stale carryover (Section 20)
+      setSheetReqNo(null)
+      setCoverageIncomplete(false)
+      setCoverageError(null)
 
     let hasLocalCache = false
     if (user?.profile?.id && floorId && category && date) {
@@ -655,13 +975,24 @@ export function DailyEntryShell({
               })
             }
 
-            const unconfirmed = pendingOps.filter((o: PendingSyncOperation) => o.status === 'pending' || o.status === 'syncing' || o.status === 'failed')
+            const unconfirmed = pendingOps.filter(
+              (o: PendingSyncOperation) =>
+                o.status === 'pending' ||
+                o.status === 'syncing' ||
+                o.status === 'uncertain' ||
+                o.status === 'failed'
+            )
+            const uncertainOps = pendingOps.filter(
+              (o: PendingSyncOperation) => o.status === 'uncertain'
+            )
             const conflicts = pendingOps.filter((o: PendingSyncOperation) => o.status === 'conflict')
             setPendingCount(unconfirmed.length)
             setConflictCount(conflicts.length)
 
             if (conflicts.length > 0) {
               setSaveStatus('conflict')
+            } else if (uncertainOps.length > 0) {
+              setSaveStatus('uncertain')
             } else if (unconfirmed.length > 0) {
               setSaveStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'syncing')
             } else {
@@ -734,7 +1065,15 @@ export function DailyEntryShell({
       }
     } finally {
       setLoading(false)
+      if (inFlightSheetLoadRef.current?.key === loadKey) {
+        inFlightSheetLoadRef.current = null
+      }
     }
+    }
+
+    const promise = runLoad()
+    inFlightSheetLoadRef.current = { key: loadKey, promise }
+    return promise
   }, [date, floorId, category, currentSheetKey, drainPendingQueue, toast, user?.profile?.id, refreshQueueCounts])
 
   React.useEffect(() => {
@@ -759,6 +1098,12 @@ export function DailyEntryShell({
   const handleRealtimeTransactionChange = React.useCallback(
     async (payload: RealtimePostgresChangesPayload<RealtimeTransactionRecord>) => {
       const record = (payload.eventType === 'DELETE' ? payload.old : payload.new) as RealtimeTransactionRecord
+      if (payload.eventType === 'DELETE' && (!record?.needle_item_id || !record?.transaction_date)) {
+        // Under REPLICA IDENTITY DEFAULT, DELETE payloads may carry only primary key `id`.
+        // Coalesce authoritative reloads so burst deletes trigger at most one fetch.
+        scheduleCoalescedReload()
+        return
+      }
       if (!record || !record.needle_item_id) return
 
       const txDate = record.transaction_date
@@ -972,6 +1317,10 @@ export function DailyEntryShell({
   const handleRealtimeBnrChange = React.useCallback(
     async (payload: RealtimePostgresChangesPayload<RealtimeBnrRecord>) => {
       const record = (payload.eventType === 'DELETE' ? payload.old : payload.new) as RealtimeBnrRecord
+      if (payload.eventType === 'DELETE' && (!record?.needle_item_id || !record?.record_date)) {
+        scheduleCoalescedReload()
+        return
+      }
       if (!record || !record.needle_item_id) return
       if (record.floor_id && record.floor_id !== floorId) return
       if (record.category && record.category !== category) return
@@ -1037,8 +1386,8 @@ export function DailyEntryShell({
   )
 
   const handleRealtimeReconnect = React.useCallback(() => {
-    loadSheetDataRef.current()
-  }, [])
+    scheduleCoalescedReload()
+  }, [scheduleCoalescedReload])
 
   // Activate Supabase Realtime multi-device synchronization (Sections 3, 4, 14, 15, 16)
   useDailyEntryRealtime({
@@ -1067,7 +1416,7 @@ export function DailyEntryShell({
       .catch(() => {})
   }, [user?.profile?.id, drainPendingQueue])
 
-  // Periodic background retry scheduler (runs every 30s while page active and online)
+  // Periodic background retry scheduler (runs every 30s, honors exponential backoff + jitter & stops non-retryable loops)
   React.useEffect(() => {
     const retryInterval = setInterval(async () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return
@@ -1081,26 +1430,50 @@ export function DailyEntryShell({
       if (currentSheetKey) {
         try {
           const ops = await getPendingOperations(currentSheetKey)
-          const failedOps = ops.filter((o: PendingSyncOperation) => o.status === 'failed')
-          const pendingOps = ops.filter((o: PendingSyncOperation) => o.status === 'pending')
+          const nowMs = Date.now()
+          const hasDueOp = ops.some(
+            (o: PendingSyncOperation) =>
+              o.status === 'pending' ||
+              ((o.status === 'uncertain' || o.status === 'failed') &&
+                isOperationDueForAutoRetry(o, nowMs))
+          )
 
-          if (failedOps.length > 0) {
-            await updateOperationsStatus(failedOps.map((o: PendingSyncOperation) => o.id), 'pending')
-          }
-
-          if (failedOps.length > 0 || pendingOps.length > 0) {
-            drainPendingQueue()
+          if (hasDueOp) {
+            void drainPendingQueue()
           }
         } catch {}
       }
 
-      drainAllUserPendingOps()
+      void drainAllUserPendingOps()
     }, 30_000)
+
+    let syncChannel: BroadcastChannel | null = null
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        syncChannel = new BroadcastChannel(SYNC_BROADCAST_CHANNEL)
+        syncChannel.onmessage = (event) => {
+          const msg = event?.data as { type?: string; userId?: string; sheetKey?: string } | undefined
+          if (!msg || msg.type !== 'queue-synced' || !user?.profile?.id) return
+          if (msg.userId === user.profile.id && msg.sheetKey === currentSheetKey) {
+            void refreshQueueCounts()
+          }
+        }
+      } catch {
+        syncChannel = null
+      }
+    }
 
     return () => {
       clearInterval(retryInterval)
+      if (realtimeReloadTimerRef.current) {
+        clearTimeout(realtimeReloadTimerRef.current)
+        realtimeReloadTimerRef.current = null
+      }
+      try {
+        syncChannel?.close()
+      } catch {}
     }
-  }, [currentSheetKey, drainPendingQueue, drainAllUserPendingOps, user?.profile?.id])
+  }, [currentSheetKey, drainPendingQueue, drainAllUserPendingOps, user?.profile?.id, refreshQueueCounts])
 
   // Connectivity detection, visibility resume & multi-tab recovery
   React.useEffect(() => {
@@ -1290,13 +1663,15 @@ export function DailyEntryShell({
     if (!currentSheetKey) return
     try {
       const ops = await getPendingOperations(currentSheetKey)
-      const retryable = ops.filter((o: PendingSyncOperation) => o.status === 'failed')
+      const retryable = ops.filter(
+        (o: PendingSyncOperation) =>
+          o.status === 'failed' || o.status === 'uncertain' || o.status === 'pending'
+      )
       const conflicts = ops.filter((o: PendingSyncOperation) => o.status === 'conflict')
 
       if (retryable.length > 0) {
-        await updateOperationsStatus(retryable.map((o: PendingSyncOperation) => o.id), 'pending')
         setSaveStatus('syncing')
-        drainPendingQueue()
+        await drainPendingQueue({ force: true })
       } else if (conflicts.length > 0) {
         setConflictList(conflicts)
         setConflictModalOpen(true)
@@ -1457,8 +1832,6 @@ export function DailyEntryShell({
         }).catch(() => {})
       }
 
-      toast(`Requisition number updated: ${enteredReqNo}`, 'success')
-
       try {
         const res = await updateRowRequisitionNoAction({
           date,
@@ -1468,11 +1841,13 @@ export function DailyEntryShell({
           reqNo: enteredReqNo,
           applyToAll,
         })
-        if (!res.success) {
-          toast(res.error || 'Failed to sync requisition number online.', 'warning')
+        if (res.success) {
+          toast(`Requisition number updated: ${enteredReqNo}`, 'success')
+        } else {
+          toast(res.error || 'Failed to sync requisition number online.', 'error')
         }
       } catch (err: any) {
-        toast(err.message || 'Error updating row requisition number.', 'warning')
+        toast(err.message || 'Error updating row requisition number.', 'error')
       }
     } else if (requisitionPrompt) {
       const { item, value } = requisitionPrompt
@@ -1574,7 +1949,6 @@ export function DailyEntryShell({
           requisitionNo: enteredReqNo,
         }).catch(() => {})
       }
-      toast(`Requisition number updated: ${enteredReqNo}`, 'success')
       try {
         const res = await updateSheetRequisitionNoAction({
           date,
@@ -1582,11 +1956,13 @@ export function DailyEntryShell({
           category,
           reqNo: enteredReqNo,
         })
-        if (!res.success) {
-          toast(res.error || 'Failed to sync requisition number online.', 'warning')
+        if (res.success) {
+          toast(`Requisition number updated: ${enteredReqNo}`, 'success')
+        } else {
+          toast(res.error || 'Failed to sync requisition number online.', 'error')
         }
       } catch (err: any) {
-        toast(err.message || 'Error updating requisition number.', 'warning')
+        toast(err.message || 'Error updating requisition number.', 'error')
       }
     }
   }
@@ -1625,6 +2001,7 @@ export function DailyEntryShell({
     quantity: number
     receiverName: string
     reqNo?: string
+    operationId: string
   }) => {
     if (!transferItem) return { success: false, error: 'No item selected' }
 
@@ -1637,14 +2014,21 @@ export function DailyEntryShell({
       quantity: data.quantity,
       receiverName: data.receiverName,
       reqNo: data.reqNo,
+      operationId: data.operationId,
     })
 
     if (res.success) {
       toast(
-        `Transferred ${data.quantity} of ${transferItem.item_code} successfully.`,
+        res.data?.idempotent
+          ? `Transfer already confirmed (${data.quantity} of ${transferItem.item_code}).`
+          : `Transferred ${data.quantity} of ${transferItem.item_code} successfully.`,
         'success'
       )
-      loadSheetData()
+      await reconcileAfterTransferMutation({
+        transferDate: date,
+        needleItemId: transferItem.needle_item_id,
+        affectedFloorIds: [floorId, data.toFloorId],
+      })
     }
 
     return res

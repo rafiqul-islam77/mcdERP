@@ -2,17 +2,13 @@
 
 import { revalidatePath } from 'next/cache'
 import { createAuditLog } from '@/lib/audit'
-import { fetchAllRowsPaginated } from '@/lib/supabase/pagination'
 import { requireActiveAccount } from '@/lib/auth'
 import { hasPermission } from '@/lib/permissions'
 import { PERMISSIONS } from '@/lib/permissions/keys'
 import { getAdminClient } from '@/lib/supabase/admin'
 import {
-  buildTransferNotes,
-  parseTransferNotes,
   resolveTransferPairFromRows,
   resolveTransfersForDailyEntryCell,
-  validateChronologicalStockAfterDelta,
   type FloorSummary,
   type TransferTxRow,
 } from '@/lib/transfers/transfer-helpers'
@@ -22,6 +18,32 @@ import type {
   DailyEntryCategory,
   FloorTransferDetail,
 } from '@/types'
+
+function buildTransferEditPayloadHash(params: {
+  category: DailyEntryCategory | string
+  transferId: string
+  newToFloorId: string
+  newQuantity: number
+  newReceiverName: string
+  newReqNo?: string | null
+}): string {
+  const n = Number(params.newQuantity)
+  return [
+    String(params.category).toUpperCase(),
+    params.transferId,
+    params.newToFloorId,
+    Number.isFinite(n) ? String(n) : 'NaN',
+    params.newReceiverName.trim(),
+    (params.newReqNo ?? '').trim(),
+  ].join(':')
+}
+
+function buildTransferDeletePayloadHash(params: {
+  category: DailyEntryCategory | string
+  transferId: string
+}): string {
+  return [String(params.category).toUpperCase(), params.transferId].join(':')
+}
 
 type AdminClient = ReturnType<typeof getAdminClient>
 
@@ -98,7 +120,7 @@ async function findTransferHistoryByOperationId(admin: AdminClient, operationId:
   const { data, error } = await admin
     .from('needle_floor_transfer_history')
     .select(
-      'id, transfer_group_id, transfer_out_id, transfer_in_id, category, status, needle_item_id, transfer_date, from_floor_id, to_floor_id, previous_data, new_data'
+      'id, transfer_group_id, transfer_out_id, transfer_in_id, category, status, needle_item_id, transfer_date, from_floor_id, to_floor_id, quantity, receiver_name, req_no, previous_data, new_data'
     )
     .eq('operation_id', operationId)
     .limit(1)
@@ -181,23 +203,6 @@ async function fetchSingleTransferOutRow(
   if (fb.error) throw fb.error
   const rows = (fb.data || []) as TransferTxRow[]
   return rows[0] || null
-}
-
-async function fetchFloorNeedleTransactions(
-  admin: AdminClient,
-  tableName: string,
-  floorId: string,
-  needleItemId: string
-): Promise<Array<{ transaction_date: string; transaction_type: string; quantity: number }>> {
-  return await fetchAllRowsPaginated<{ transaction_date: string; transaction_type: string; quantity: number }>(() =>
-    admin
-      .from(tableName)
-      .select('id, transaction_date, transaction_type, quantity')
-      .eq('floor_id', floorId)
-      .eq('needle_item_id', needleItemId)
-      .order('transaction_date', { ascending: true })
-      .order('id', { ascending: true })
-  )
 }
 
 /**
@@ -308,7 +313,16 @@ export async function editFloorTransferAction(params: {
   const tables = getCategoryTables(params.category)
 
   try {
-    // 1. Idempotency check prior to mutation
+    // 1. Idempotency check prior to mutation (with payload mismatch detection)
+    const expectedEditHash = buildTransferEditPayloadHash({
+      category: params.category,
+      transferId: params.transferId,
+      newToFloorId: params.newToFloorId,
+      newQuantity: params.newQuantity,
+      newReceiverName: params.newReceiverName,
+      newReqNo: params.newReqNo ?? null,
+    })
+
     const existingOp = await findTransferHistoryByOperationId(admin, params.operationId)
     if (existingOp) {
       const prevFloorId = existingOp.from_floor_id as string
@@ -317,6 +331,20 @@ export async function editFloorTransferAction(params: {
         (existingOp.to_floor_id as string)
       if (!isUserAuthorizedForFloor(actor, prevFloorId) && !isUserAuthorizedForFloor(actor, prevDestId)) {
         return { success: false, error: 'Unauthorized: You do not have access to this transfer floor.' }
+      }
+      const existingHash = buildTransferEditPayloadHash({
+        category: existingOp.category as DailyEntryCategory,
+        transferId: existingOp.transfer_out_id as string,
+        newToFloorId: existingOp.to_floor_id as string,
+        newQuantity: Number(existingOp.quantity),
+        newReceiverName: String(existingOp.receiver_name || ''),
+        newReqNo: (existingOp.req_no as string | null) ?? null,
+      })
+      if (existingOp.status !== 'edited' || existingHash !== expectedEditHash) {
+        return {
+          success: false,
+          error: 'OPERATION_ID_PAYLOAD_MISMATCH: Operation ID was already used for a different transfer modification.',
+        }
       }
       return {
         success: true,
@@ -417,177 +445,14 @@ export async function editFloorTransferAction(params: {
     let isIdempotentReplay = false
 
     if (rpcErr) {
-      if (!['42883', 'PGRST202'].includes(rpcErr.code || '')) {
-        return { success: false, error: rpcErr.message || 'Failed to update floor transfer.' }
-      }
-
-      // 4. Fallback chronological validation + paired update when RPC is absent
-      const oldQty = Number(outRow.quantity) || 0
-      const fromDelta = oldQty - params.newQuantity
-      if (fromDelta < 0) {
-        const fromTxs = await fetchFloorNeedleTransactions(
-          admin,
-          tables.transactions,
-          outRow.floor_id,
-          outRow.needle_item_id
-        )
-        const fromCheck = validateChronologicalStockAfterDelta(fromTxs, outRow.transaction_date, fromDelta)
-        if (!fromCheck.valid) {
-          return {
-            success: false,
-            error: `Cannot update transfer: insufficient available stock on source Floor (${resolved.fromFloorName}) on ${fromCheck.failingDate}.`,
-          }
+      if (['42883', 'PGRST202'].includes(rpcErr.code || '')) {
+        return {
+          success: false,
+          error:
+            'Atomic transfer edit function is unavailable in the database. No partial updates were performed.',
         }
       }
-
-      const oldToDelta = params.newToFloorId === oldToFloorId ? params.newQuantity - oldQty : -oldQty
-      if (oldToDelta < 0) {
-        const toTxs = await fetchFloorNeedleTransactions(
-          admin,
-          tables.transactions,
-          oldToFloorId,
-          outRow.needle_item_id
-        )
-        const toCheck = validateChronologicalStockAfterDelta(toTxs, outRow.transaction_date, oldToDelta)
-        if (!toCheck.valid) {
-          return {
-            success: false,
-            error: `Cannot update transfer: the destination Floor (${resolved.toFloorName}) has insufficient available stock on ${toCheck.failingDate}.`,
-          }
-        }
-      }
-
-      const { outNotes, inNotes } = buildTransferNotes({
-        fromFloorName: resolved.fromFloorName,
-        toFloorName: newToFloor.name,
-        receiverName: cleanReceiver,
-      })
-
-      const { error: outUpdErr } = await admin
-        .from(tables.transactions)
-        .update({
-          quantity: params.newQuantity,
-          req_no: cleanReqNo,
-          notes: outNotes,
-          updated_by: actor.profile.id,
-        })
-        .eq('id', outRow.id)
-      if (outUpdErr) throw outUpdErr
-
-      if (params.newToFloorId === oldToFloorId) {
-        const { error: inUpdErr } = await admin
-          .from(tables.transactions)
-          .update({
-            quantity: params.newQuantity,
-            req_no: cleanReqNo,
-            notes: inNotes,
-            updated_by: actor.profile.id,
-          })
-          .eq('id', resolved.inRow.id)
-
-        if (inUpdErr) {
-          await admin
-            .from(tables.transactions)
-            .update({
-              quantity: outRow.quantity,
-              req_no: outRow.req_no,
-              notes: outRow.notes,
-              updated_by: actor.profile.id,
-            })
-            .eq('id', outRow.id)
-          throw inUpdErr
-        }
-      } else {
-        const { error: delOldInErr } = await admin
-          .from(tables.transactions)
-          .delete()
-          .eq('id', resolved.inRow.id)
-        if (delOldInErr) {
-          await admin
-            .from(tables.transactions)
-            .update({
-              quantity: outRow.quantity,
-              req_no: outRow.req_no,
-              notes: outRow.notes,
-              updated_by: actor.profile.id,
-            })
-            .eq('id', outRow.id)
-          throw delOldInErr
-        }
-
-        const insertPayload: Record<string, unknown> = {
-          transaction_date: outRow.transaction_date,
-          floor_id: params.newToFloorId,
-          needle_item_id: outRow.needle_item_id,
-          transaction_type: 'TRANSFER_IN',
-          quantity: params.newQuantity,
-          req_no: cleanReqNo,
-          notes: inNotes,
-          created_by: actor.profile.id,
-          updated_by: actor.profile.id,
-        }
-        if (outRow.transfer_group_id) {
-          insertPayload.transfer_group_id = outRow.transfer_group_id
-        }
-
-        const { data: insertedIn, error: insNewInErr } = await admin
-          .from(tables.transactions)
-          .insert(insertPayload)
-          .select('id')
-          .single()
-
-        if (insNewInErr) {
-          await admin.from(tables.transactions).insert({
-            id: resolved.inRow.id,
-            transaction_date: resolved.inRow.transaction_date,
-            floor_id: resolved.inRow.floor_id,
-            needle_item_id: resolved.inRow.needle_item_id,
-            transaction_type: 'TRANSFER_IN',
-            quantity: resolved.inRow.quantity,
-            req_no: resolved.inRow.req_no,
-            notes: resolved.inRow.notes,
-            created_by: actor.profile.id,
-            updated_by: actor.profile.id,
-          })
-          await admin
-            .from(tables.transactions)
-            .update({
-              quantity: outRow.quantity,
-              req_no: outRow.req_no,
-              notes: outRow.notes,
-              updated_by: actor.profile.id,
-            })
-            .eq('id', outRow.id)
-          throw insNewInErr
-        }
-
-        if (insertedIn?.id) {
-          updatedInId = insertedIn.id as string
-          newAuditData = { ...newAuditData, transfer_in_id: updatedInId }
-        }
-      }
-
-      const { error: histErr } = await admin.from('needle_floor_transfer_history').insert({
-        transfer_group_id: outRow.transfer_group_id || null,
-        transfer_out_id: outRow.id,
-        transfer_in_id: updatedInId,
-        category: params.category,
-        status: 'edited',
-        needle_item_id: outRow.needle_item_id,
-        transfer_date: outRow.transaction_date,
-        from_floor_id: outRow.floor_id,
-        to_floor_id: params.newToFloorId,
-        quantity: params.newQuantity,
-        receiver_name: cleanReceiver,
-        req_no: cleanReqNo,
-        previous_data: oldAuditData,
-        new_data: newAuditData,
-        actor_user_id: actor.profile.id,
-        operation_id: params.operationId || null,
-      })
-      if (histErr && !isMissingTableOrRpcError(histErr)) {
-        console.warn('[editFloorTransferAction] history insert skipped:', histErr.message)
-      }
+      return { success: false, error: rpcErr.message || 'Failed to update floor transfer.' }
     } else if (rpcResult && typeof rpcResult === 'object') {
       const resObj = rpcResult as Record<string, unknown>
       isIdempotentReplay = Boolean(resObj.idempotent)
@@ -675,13 +540,27 @@ export async function deleteFloorTransferAction(params: {
   const tables = getCategoryTables(params.category)
 
   try {
-    // 1. Idempotency check BEFORE querying active rows
+    // 1. Idempotency check BEFORE querying active rows (with payload mismatch detection)
+    const expectedDeleteHash = buildTransferDeletePayloadHash({
+      category: params.category,
+      transferId: params.transferId,
+    })
     const existingOp = await findTransferHistoryByOperationId(admin, params.operationId)
     if (existingOp) {
       const fromFloorId = existingOp.from_floor_id as string
       const toFloorId = existingOp.to_floor_id as string
       if (!isUserAuthorizedForFloor(actor, fromFloorId) && !isUserAuthorizedForFloor(actor, toFloorId)) {
         return { success: false, error: 'Unauthorized: You do not have access to this transfer floor.' }
+      }
+      const existingHash = buildTransferDeletePayloadHash({
+        category: existingOp.category as DailyEntryCategory,
+        transferId: existingOp.transfer_out_id as string,
+      })
+      if (existingOp.status !== 'cancelled' || existingHash !== expectedDeleteHash) {
+        return {
+          success: false,
+          error: 'OPERATION_ID_PAYLOAD_MISMATCH: Operation ID was already used for a different transfer operation.',
+        }
       }
       return {
         success: true,
@@ -752,70 +631,14 @@ export async function deleteFloorTransferAction(params: {
     let isIdempotentReplay = false
 
     if (rpcErr) {
-      if (!['42883', 'PGRST202'].includes(rpcErr.code || '')) {
-        return { success: false, error: rpcErr.message || 'Failed to delete floor transfer.' }
-      }
-
-      // 4. Fallback chronological validation + atomic pair deletion
-      const transferQty = Number(outRow.quantity) || 0
-      const toTxs = await fetchFloorNeedleTransactions(
-        admin,
-        tables.transactions,
-        toFloorId,
-        outRow.needle_item_id
-      )
-      const check = validateChronologicalStockAfterDelta(toTxs, outRow.transaction_date, -transferQty)
-      if (!check.valid) {
+      if (['42883', 'PGRST202'].includes(rpcErr.code || '')) {
         return {
           success: false,
-          error: `Cannot delete this transfer. The destination Floor (${resolved.toFloorName}) has insufficient available stock on ${check.failingDate} to reverse the transfer.`,
+          error:
+            'Atomic transfer delete function is unavailable in the database. No partial deletions were performed.',
         }
       }
-
-      const { error: histErr } = await admin.from('needle_floor_transfer_history').insert({
-        transfer_group_id: outRow.transfer_group_id || null,
-        transfer_out_id: outRow.id,
-        transfer_in_id: resolved.inRow.id,
-        category: params.category,
-        status: 'cancelled',
-        needle_item_id: outRow.needle_item_id,
-        transfer_date: outRow.transaction_date,
-        from_floor_id: outRow.floor_id,
-        to_floor_id: toFloorId,
-        quantity: transferQty,
-        receiver_name: parseTransferNotes(outRow.notes).receiverName,
-        req_no: outRow.req_no,
-        previous_data: oldAuditData,
-        new_data: null,
-        actor_user_id: actor.profile.id,
-        operation_id: params.operationId || null,
-      })
-      if (histErr && !isMissingTableOrRpcError(histErr)) {
-        console.warn('[deleteFloorTransferAction] history insert skipped:', histErr.message)
-      }
-
-      const { error: delOutErr } = await admin.from(tables.transactions).delete().eq('id', outRow.id)
-      if (delOutErr) throw delOutErr
-
-      const { error: delInErr } = await admin
-        .from(tables.transactions)
-        .delete()
-        .eq('id', resolved.inRow.id)
-      if (delInErr) {
-        await admin.from(tables.transactions).insert({
-          id: outRow.id,
-          transaction_date: outRow.transaction_date,
-          floor_id: outRow.floor_id,
-          needle_item_id: outRow.needle_item_id,
-          transaction_type: outRow.transaction_type,
-          quantity: outRow.quantity,
-          req_no: outRow.req_no,
-          notes: outRow.notes,
-          created_by: actor.profile.id,
-          updated_by: actor.profile.id,
-        })
-        throw delInErr
-      }
+      return { success: false, error: rpcErr.message || 'Failed to delete floor transfer.' }
     } else if (rpcResult && typeof rpcResult === 'object') {
       const resObj = rpcResult as Record<string, unknown>
       isIdempotentReplay = Boolean(resObj.idempotent)

@@ -1,9 +1,10 @@
 import { getAdminClient } from '@/lib/supabase/admin'
-import {
-  getBatchDailyReportData,
-  fetchAllRowsPaginated,
-} from '@/lib/reports/daily-report-service'
+import { getBatchDailyReportData } from '@/lib/reports/daily-report-service'
 import { getBatchMonthlyReportData, getMonthBoundaries } from '@/lib/reports/monthly-report-service'
+import {
+  loadSharedNeedleReferenceData,
+  fetchDashboardAnalyticsWithFallback,
+} from '@/lib/reports/shared-analytics-data'
 import { getDhakaTodayStr } from '@/lib/date/dhaka'
 import type {
   DailyEntryCategory,
@@ -217,34 +218,7 @@ export async function getDashboardDataWithReports(
     }
   }
 
-  // 3. Load authoritative Daily Report Data for selected date
-  const dailyRes = await getBatchDailyReportData({
-    date: filters.date,
-    floorIds: targetFloorIds,
-    categories: targetCategories,
-    actor,
-  })
-
-  if (!dailyRes.success || !dailyRes.data) {
-    throw new Error(dailyRes.error || 'Failed to fetch batch daily report data.')
-  }
-  const dailyReports: DailyReportData[] = dailyRes.data
-
-  // 4. Load authoritative Monthly Report Data for selected month & year
-  const monthlyRes = await getBatchMonthlyReportData({
-    month: monthStr,
-    floorIds: targetFloorIds,
-    categories: targetCategories,
-    actor,
-  })
-
-  if (!monthlyRes.success || !monthlyRes.data) {
-    throw new Error(monthlyRes.error || 'Failed to fetch batch monthly report data.')
-  }
-  const monthlyReports: MonthlyReportData[] = monthlyRes.data
-
-  // 5. Compute 12-Month boundaries & Preload category transactions ONCE
-  // Used for BOTH 12-month closing stock / movement trends AND 2-month non-moving detection!
+  // 3. Load shared reference data ONCE + compute 12-Month boundaries
   const monthTargets: {
     year: number
     month: number
@@ -255,18 +229,6 @@ export async function getDashboardDataWithReports(
   }[] = []
 
   const todayDhaka = getDhakaTodayStr()
-  const assignedFloorItemKeys = new Set<string>()
-  for (const rep of dailyReports) {
-    for (const row of rep.rows) {
-      assignedFloorItemKeys.add(`${rep.floorId}__${rep.category}__${row.needle_item_id}`)
-    }
-  }
-  for (const rep of monthlyReports) {
-    for (const row of rep.rows) {
-      assignedFloorItemKeys.add(`${rep.floorId}__${rep.category}__${row.needle_item_id}`)
-    }
-  }
-
   for (let i = 11; i >= 0; i--) {
     let y = filters.year
     let m = filters.month - i
@@ -287,48 +249,69 @@ export async function getDashboardDataWithReports(
     })
   }
 
-  const maxTrendDate = monthTargets[monthTargets.length - 1].endDate
-  const maxTxCutoff = filters.date > maxTrendDate ? filters.date : maxTrendDate
+  const sharedRef = await loadSharedNeedleReferenceData({
+    admin,
+    floorIds: targetFloorIds,
+    categories: targetCategories,
+    includeReportSettings: false,
+  })
 
-  const preloadedTransactions: { category: DailyEntryCategory; txs: any[] }[] = []
+  // 4. Load Daily Report, Monthly Report, and 12-Month/Non-Moving analytics in parallel
+  //    using the shared reference dataset (eliminating duplicate reference & transaction scans).
+  const [dailyRes, monthlyRes, analyticsByCategory] = await Promise.all([
+    getBatchDailyReportData({
+      date: filters.date,
+      floorIds: targetFloorIds,
+      categories: targetCategories,
+      actor,
+      sharedRef,
+      includeReportSettings: false,
+    }),
+    getBatchMonthlyReportData({
+      month: monthStr,
+      floorIds: targetFloorIds,
+      categories: targetCategories,
+      actor,
+      sharedRef,
+      includeReportSettings: false,
+    }),
+    Promise.all(
+      targetCategories.map(async (cat) => ({
+        category: cat,
+        res: await fetchDashboardAnalyticsWithFallback({
+          admin,
+          category: cat,
+          floorIds: targetFloorIds,
+          asOfDate: filters.date,
+          monthTargets,
+        }),
+      }))
+    ),
+  ])
 
-  if (targetCategories.includes('RUNNING')) {
-    const txs = await fetchAllRowsPaginated<any>(() =>
-      admin
-        .from('needle_running_transactions')
-        .select('needle_item_id, floor_id, quantity, transaction_type, transaction_date')
-        .in('floor_id', targetFloorIds)
-        .lte('transaction_date', maxTxCutoff)
-        .order('id', { ascending: true })
-    )
-    preloadedTransactions.push({ category: 'RUNNING', txs })
+  if (!dailyRes.success || !dailyRes.data) {
+    throw new Error(dailyRes.error || 'Failed to fetch batch daily report data.')
+  }
+  const dailyReports: DailyReportData[] = dailyRes.data
+
+  if (!monthlyRes.success || !monthlyRes.data) {
+    throw new Error(monthlyRes.error || 'Failed to fetch batch monthly report data.')
+  }
+  const monthlyReports: MonthlyReportData[] = monthlyRes.data
+
+  const assignedFloorItemKeys = new Set<string>()
+  for (const rep of dailyReports) {
+    for (const row of rep.rows) {
+      assignedFloorItemKeys.add(`${rep.floorId}__${rep.category}__${row.needle_item_id}`)
+    }
+  }
+  for (const rep of monthlyReports) {
+    for (const row of rep.rows) {
+      assignedFloorItemKeys.add(`${rep.floorId}__${rep.category}__${row.needle_item_id}`)
+    }
   }
 
-  if (targetCategories.includes('NEW')) {
-    const txs = await fetchAllRowsPaginated<any>(() =>
-      admin
-        .from('needle_new_transactions')
-        .select('needle_item_id, floor_id, quantity, transaction_type, transaction_date')
-        .in('floor_id', targetFloorIds)
-        .lte('transaction_date', maxTxCutoff)
-        .order('id', { ascending: true })
-    )
-    preloadedTransactions.push({ category: 'NEW', txs })
-  }
-
-  if (targetCategories.includes('IDLE')) {
-    const txs = await fetchAllRowsPaginated<any>(() =>
-      admin
-        .from('needle_idle_transactions')
-        .select('needle_item_id, floor_id, quantity, transaction_type, transaction_date')
-        .in('floor_id', targetFloorIds)
-        .lte('transaction_date', maxTxCutoff)
-        .order('id', { ascending: true })
-    )
-    preloadedTransactions.push({ category: 'IDLE', txs })
-  }
-
-  // Build Movement History Map for Non-Moving Items (up to filters.date)
+  // 5. Build Movement History Map (Non-Moving Items) & 12-Month Trend Points
   const itemMovementMap = new Map<
     string,
     { lastDate: string | null; firstDate: string | null }
@@ -342,101 +325,126 @@ export async function getDashboardDataWithReports(
     'ADJUSTMENT_OUT',
   ])
 
-  for (const bucket of preloadedTransactions) {
-    for (const tx of bucket.txs) {
-      if (tx.transaction_date > filters.date) continue
-      const key = `${tx.floor_id}__${bucket.category}__${tx.needle_item_id}`
-      if (!assignedFloorItemKeys.has(key)) continue
-      const cur = itemMovementMap.get(key) || { lastDate: null, firstDate: null }
+  const monthBuckets = monthTargets.map((target) => ({
+    monthString: target.monthString,
+    monthLabel: target.label,
+    runningStock: 0,
+    newStock: 0,
+    normalTotalStock: 0,
+    idleStock: 0,
+    runningReceived: 0,
+    runningDelivery: 0,
+    newReceived: 0,
+    newDelivery: 0,
+    normalReceived: 0,
+    normalDelivery: 0,
+    idleReceived: 0,
+    idleDelivery: 0,
+  }))
 
-      if (!cur.firstDate || tx.transaction_date < cur.firstDate) {
-        cur.firstDate = tx.transaction_date
-      }
-      if (qualifyingTypes.has(tx.transaction_type)) {
-        if (!cur.lastDate || tx.transaction_date > cur.lastDate) {
-          cur.lastDate = tx.transaction_date
-        }
-      }
-      itemMovementMap.set(key, cur)
-    }
-  }
-
-  // Build 12-Month Closing Stock & Monthly Movement Trends
-  const monthTrendPoints: MonthlyClosingStockPoint[] = []
-
-  for (const target of monthTargets) {
-    let runningStock = 0
-    let newStock = 0
-    let idleStock = 0
-    let runningReceived = 0
-    let runningDelivery = 0
-    let newReceived = 0
-    let newDelivery = 0
-    let idleReceived = 0
-    let idleDelivery = 0
-
-    for (const bucket of preloadedTransactions) {
-      let bBalance = 0
-      let bReceived = 0
-      let bDelivery = 0
-
-      for (const t of bucket.txs) {
-        const key = `${t.floor_id}__${bucket.category}__${t.needle_item_id}`
+  for (const { category, res } of analyticsByCategory) {
+    if (res.usedRpc) {
+      for (const row of res.rows) {
+        const key = `${row.floor_id}__${category}__${row.needle_item_id}`
         if (!assignedFloorItemKeys.has(key)) continue
-        const q = Number(t.quantity) || 0
-        if (t.transaction_date <= target.endDate) {
-          switch (t.transaction_type) {
-            case 'OPENING':
-            case 'RECEIVE':
-            case 'TRANSFER_IN':
-            case 'ADJUSTMENT_IN':
-              bBalance += q
-              break
-            case 'ISSUE':
-            case 'TRANSFER_OUT':
-            case 'ADJUSTMENT_OUT':
-              bBalance -= q
-              break
+
+        if (row.record_kind === 'MOVEMENT') {
+          itemMovementMap.set(key, {
+            firstDate: row.first_tx_date,
+            lastDate: row.last_qualifying_date,
+          })
+        } else if (row.record_kind === 'MONTH') {
+          const idx = row.month_index - 1
+          const bucket = monthBuckets[idx]
+          if (!bucket) continue
+          if (category === 'RUNNING') {
+            bucket.runningStock += row.closing_stock
+            bucket.runningReceived += row.received
+            bucket.runningDelivery += row.delivery
+          } else if (category === 'NEW') {
+            bucket.newStock += row.closing_stock
+            bucket.newReceived += row.received
+            bucket.newDelivery += row.delivery
+          } else if (category === 'IDLE') {
+            bucket.idleStock += row.closing_stock
+            bucket.idleReceived += row.received
+            bucket.idleDelivery += row.delivery
           }
         }
-        if (t.transaction_date >= target.startDate && t.transaction_date <= target.endDate) {
-          if (t.transaction_type === 'RECEIVE') bReceived += q
-          if (t.transaction_type === 'ISSUE') bDelivery += q
+      }
+    } else if (res.rawTxs) {
+      for (const tx of res.rawTxs) {
+        if (tx.transaction_date > filters.date) continue
+        const key = `${tx.floor_id}__${category}__${tx.needle_item_id}`
+        if (!assignedFloorItemKeys.has(key)) continue
+        const cur = itemMovementMap.get(key) || { lastDate: null, firstDate: null }
+
+        if (!cur.firstDate || tx.transaction_date < cur.firstDate) {
+          cur.firstDate = tx.transaction_date
+        }
+        if (qualifyingTypes.has(tx.transaction_type)) {
+          if (!cur.lastDate || tx.transaction_date > cur.lastDate) {
+            cur.lastDate = tx.transaction_date
+          }
+        }
+        itemMovementMap.set(key, cur)
+      }
+
+      for (let idx = 0; idx < monthTargets.length; idx++) {
+        const target = monthTargets[idx]
+        const bucket = monthBuckets[idx]
+        let bBalance = 0
+        let bReceived = 0
+        let bDelivery = 0
+
+        for (const t of res.rawTxs) {
+          const key = `${t.floor_id}__${category}__${t.needle_item_id}`
+          if (!assignedFloorItemKeys.has(key)) continue
+          const q = Number(t.quantity) || 0
+          if (t.transaction_date <= target.endDate) {
+            switch (t.transaction_type) {
+              case 'OPENING':
+              case 'RECEIVE':
+              case 'TRANSFER_IN':
+              case 'ADJUSTMENT_IN':
+                bBalance += q
+                break
+              case 'ISSUE':
+              case 'TRANSFER_OUT':
+              case 'ADJUSTMENT_OUT':
+                bBalance -= q
+                break
+            }
+          }
+          if (t.transaction_date >= target.startDate && t.transaction_date <= target.endDate) {
+            if (t.transaction_type === 'RECEIVE') bReceived += q
+            if (t.transaction_type === 'ISSUE') bDelivery += q
+          }
+        }
+
+        if (category === 'RUNNING') {
+          bucket.runningStock += bBalance
+          bucket.runningReceived += bReceived
+          bucket.runningDelivery += bDelivery
+        } else if (category === 'NEW') {
+          bucket.newStock += bBalance
+          bucket.newReceived += bReceived
+          bucket.newDelivery += bDelivery
+        } else if (category === 'IDLE') {
+          bucket.idleStock += bBalance
+          bucket.idleReceived += bReceived
+          bucket.idleDelivery += bDelivery
         }
       }
-
-      if (bucket.category === 'RUNNING') {
-        runningStock = bBalance
-        runningReceived = bReceived
-        runningDelivery = bDelivery
-      } else if (bucket.category === 'NEW') {
-        newStock = bBalance
-        newReceived = bReceived
-        newDelivery = bDelivery
-      } else if (bucket.category === 'IDLE') {
-        idleStock = bBalance
-        idleReceived = bReceived
-        idleDelivery = bDelivery
-      }
     }
-
-    monthTrendPoints.push({
-      monthString: target.monthString,
-      monthLabel: target.label,
-      runningStock,
-      newStock,
-      normalTotalStock: runningStock + newStock, // Strictly Normal only
-      idleStock,
-      runningReceived,
-      runningDelivery,
-      newReceived,
-      newDelivery,
-      normalReceived: runningReceived + newReceived,
-      normalDelivery: runningDelivery + newDelivery,
-      idleReceived,
-      idleDelivery,
-    })
   }
+
+  const monthTrendPoints: MonthlyClosingStockPoint[] = monthBuckets.map((b) => ({
+    ...b,
+    normalTotalStock: b.runningStock + b.newStock,
+    normalReceived: b.runningReceived + b.newReceived,
+    normalDelivery: b.runningDelivery + b.newDelivery,
+  }))
 
   // 6. Strictly Separate Group 1 (NORMAL: RUNNING + NEW) and Group 2 (IDLE: IDLE only)
   const dailyRunning = aggregateCategoryFloorActivity(dailyReports, 'RUNNING')

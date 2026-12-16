@@ -3,9 +3,16 @@ import { requireActiveAccount } from '@/lib/auth'
 import { getDhakaTodayStr } from '@/lib/date/dhaka'
 import {
   fetchAllRowsPaginated,
-  getAllCategorySettings,
   formatFloorDisplayName,
 } from './daily-report-service'
+import {
+  loadSharedNeedleReferenceData,
+  fetchPeriodTxAggregatesWithFallback,
+  filterAuthorizedFloorIds,
+  type SharedNeedleReferenceData,
+  type RawTransactionRow,
+  type PeriodTxAggregateRow,
+} from './shared-analytics-data'
 import type {
   ActionResult,
   DailyEntryCategory,
@@ -136,6 +143,9 @@ export async function getBatchMonthlyReportData(params: {
   floorIds: string[]
   categories: DailyEntryCategory[]
   actor?: any
+  sharedRef?: SharedNeedleReferenceData
+  preloadedTxsByCategory?: Map<DailyEntryCategory, RawTransactionRow[]>
+  includeReportSettings?: boolean
 }): Promise<ActionResult<MonthlyReportData[]>> {
   if (params.floorIds.length === 0 || params.categories.length === 0) {
     return { success: true, data: [] }
@@ -153,247 +163,82 @@ export async function getBatchMonthlyReportData(params: {
   }
 
   const actor = params.actor ?? (await requireActiveAccount())
+  const authorizedFloorIds = filterAuthorizedFloorIds(actor, params.floorIds)
+  if (authorizedFloorIds.length === 0) {
+    return { success: true, data: [] }
+  }
 
   const admin = getAdminClient()
 
   try {
-    // ─────────────────────────────────────────────────────────────────────────
-    // STEP 1: Load Category Settings ONCE
-    // ─────────────────────────────────────────────────────────────────────────
-    const categorySettingsMap = await getAllCategorySettings()
+    const refData =
+      params.sharedRef ??
+      (await loadSharedNeedleReferenceData({
+        admin,
+        floorIds: authorizedFloorIds,
+        categories: params.categories,
+        includeReportSettings: params.includeReportSettings ?? true,
+      }))
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // STEP 2: Load Selected Floor Metadata ONCE
-    // ─────────────────────────────────────────────────────────────────────────
-    const { data: floorRows, error: floorErr } = await admin
-      .from('floors')
-      .select('id, name, code, active, sort_order, floor_locations(name)')
-      .in('id', params.floorIds)
-      .order('sort_order', { ascending: true })
+    const {
+      categorySettingsMap,
+      floorMetaMap,
+      normalItemsMap,
+      idleItemsMap,
+      normalAssignMap,
+      idleAssignMap,
+    } = refData
 
-    if (floorErr) throw floorErr
-
-    const floorMetaMap = new Map<
-      string,
-      { floorName: string; floorCode: string | null; locationName: string | null; sortOrder: number }
-    >()
-    for (const f of floorRows || []) {
-      floorMetaMap.set(f.id, {
-        floorName: f.name || 'Unknown Floor',
-        floorCode: f.code || null,
-        locationName: (f.floor_locations as any)?.name || null,
-        sortOrder: f.sort_order ?? 0,
-      })
-    }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // STEP 3: Load Master Catalog Items ONCE
-    // ─────────────────────────────────────────────────────────────────────────
-    const needsNormal = params.categories.includes('NEW') || params.categories.includes('RUNNING')
-    const needsIdle = params.categories.includes('IDLE')
-
-    const normalItemsMap = new Map<string, any>()
-    if (needsNormal) {
-      const nItems = await fetchAllRowsPaginated<any>(() =>
-        admin
-          .from('normal_needle_items')
-          .select('id, item_code, needle_type, size_dia, brand, active')
-          .order('id', { ascending: true })
-      )
-
-      for (const it of nItems) {
-        normalItemsMap.set(it.id, it)
-      }
-    }
-
-    const idleItemsMap = new Map<string, any>()
-    if (needsIdle) {
-      const iItems = await fetchAllRowsPaginated<any>(() =>
-        admin
-          .from('idle_needle_items')
-          .select('id, item_code, needle_type, size_dia, brand, active')
-          .order('id', { ascending: true })
-      )
-
-      for (const it of iItems) {
-        idleItemsMap.set(it.id, it)
-      }
-    }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // STEP 4: Batch Floor Assignments
-    // ─────────────────────────────────────────────────────────────────────────
-    const normalAssignMap = new Map<string, string[]>() // key: `${floor_id}__${category}` -> needle_item_id[]
-    if (needsNormal) {
-      let nAssign: any[] = []
-      try {
-        nAssign = await fetchAllRowsPaginated<any>(() =>
-          admin
-            .from('normal_needle_floor_assignments')
-            .select('id, needle_item_id, floor_id, entry_type')
-            .in('floor_id', params.floorIds)
-            .order('id', { ascending: true })
+    const [txAggByCategory, bnrRows] = await Promise.all([
+      (async () => {
+        const entries = await Promise.all(
+          params.categories.map(async (cat) => {
+            const aggMap = await fetchPeriodTxAggregatesWithFallback({
+              admin,
+              category: cat,
+              floorIds: authorizedFloorIds,
+              startDate: monthStart,
+              endDate: monthEnd,
+              preloadedRawTxs: params.preloadedTxsByCategory?.get(cat),
+            })
+            return [cat, aggMap] as const
+          })
         )
-      } catch (nAssignErr: any) {
-        if (nAssignErr.code === '42703' || nAssignErr.message?.includes('entry_type')) {
-          const fb = await fetchAllRowsPaginated<any>(() =>
+        return new Map<DailyEntryCategory, Map<string, PeriodTxAggregateRow>>(entries)
+      })(),
+      (async () => {
+        try {
+          return await fetchAllRowsPaginated<any>(() =>
             admin
-              .from('normal_needle_floor_assignments')
-              .select('id, needle_item_id, floor_id')
-              .in('floor_id', params.floorIds)
+              .from('needle_bnr_records')
+              .select('id, needle_item_id, floor_id, category, quantity')
+              .gte('record_date', monthStart)
+              .lte('record_date', monthEnd)
+              .in('floor_id', authorizedFloorIds)
+              .in('category', params.categories)
               .order('id', { ascending: true })
           )
-          nAssign = [
-            ...fb.map((a: any) => ({ ...a, entry_type: 'new' })),
-            ...fb.map((a: any) => ({ ...a, entry_type: 'running' })),
-          ]
-        } else {
-          throw nAssignErr
+        } catch (bnrErr: any) {
+          if (bnrErr?.code === '42P01' || bnrErr?.code === 'PGRST205' || bnrErr?.message?.includes('does not exist')) {
+            return []
+          }
+          throw bnrErr
         }
-      }
+      })(),
+    ])
 
-      for (const a of nAssign) {
-        const entryType = (a.entry_type || '').toUpperCase()
-        if (entryType === 'NEW') {
-          const key = `${a.floor_id}__NEW`
-          const list = normalAssignMap.get(key) || []
-          list.push(a.needle_item_id)
-          normalAssignMap.set(key, list)
-        } else if (entryType === 'RUNNING') {
-          const key = `${a.floor_id}__RUNNING`
-          const list = normalAssignMap.get(key) || []
-          list.push(a.needle_item_id)
-          normalAssignMap.set(key, list)
-        } else {
-          // If unassigned or legacy, available to both
-          const kNew = `${a.floor_id}__NEW`
-          const lNew = normalAssignMap.get(kNew) || []
-          lNew.push(a.needle_item_id)
-          normalAssignMap.set(kNew, lNew)
-
-          const kRun = `${a.floor_id}__RUNNING`
-          const lRun = normalAssignMap.get(kRun) || []
-          lRun.push(a.needle_item_id)
-          normalAssignMap.set(kRun, lRun)
-        }
-      }
-    }
-
-    const idleAssignMap = new Map<string, string[]>() // key: `${floor_id}__IDLE` -> needle_item_id[]
-    if (needsIdle) {
-      const iAssign = await fetchAllRowsPaginated<any>(() =>
-        admin
-          .from('idle_needle_floor_assignments')
-          .select('id, floor_id, needle_item_id')
-          .in('floor_id', params.floorIds)
-          .order('id', { ascending: true })
-      )
-
-      for (const a of iAssign) {
-        const key = `${a.floor_id}__IDLE`
-        const list = idleAssignMap.get(key) || []
-        list.push(a.needle_item_id)
-        idleAssignMap.set(key, list)
-      }
-    }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // STEP 5: Batch Transactions (Physical Separation: NEW vs RUNNING vs IDLE)
-    // Query all transactions up to monthEnd to calculate both:
-    // 1) Historical transactions (< monthStart) for Previous Balance
-    // 2) Current month transactions (>= monthStart && <= monthEnd) for Movements
-    // ─────────────────────────────────────────────────────────────────────────
-    const txMap = new Map<string, any[]>() // key: `${floor_id}__${category}__${needle_item_id}`
-
-    if (params.categories.includes('NEW')) {
-      const newTxRows = await fetchAllRowsPaginated<any>(() =>
-        admin
-          .from('needle_new_transactions')
-          .select('id, needle_item_id, floor_id, transaction_date, transaction_type, quantity, notes')
-          .in('floor_id', params.floorIds)
-          .lte('transaction_date', monthEnd)
-          .order('id', { ascending: true })
-      )
-
-      for (const tx of newTxRows) {
-        const key = `${tx.floor_id}__NEW__${tx.needle_item_id}`
-        const list = txMap.get(key) || []
-        list.push(tx)
-        txMap.set(key, list)
-      }
-    }
-
-    if (params.categories.includes('RUNNING')) {
-      const runTxRows = await fetchAllRowsPaginated<any>(() =>
-        admin
-          .from('needle_running_transactions')
-          .select('id, needle_item_id, floor_id, transaction_date, transaction_type, quantity, notes')
-          .in('floor_id', params.floorIds)
-          .lte('transaction_date', monthEnd)
-          .order('id', { ascending: true })
-      )
-
-      for (const tx of runTxRows) {
-        const key = `${tx.floor_id}__RUNNING__${tx.needle_item_id}`
-        const list = txMap.get(key) || []
-        list.push(tx)
-        txMap.set(key, list)
-      }
-    }
-
-    if (params.categories.includes('IDLE')) {
-      const idleTxRows = await fetchAllRowsPaginated<any>(() =>
-        admin
-          .from('needle_idle_transactions')
-          .select('id, needle_item_id, floor_id, transaction_date, transaction_type, quantity, notes')
-          .in('floor_id', params.floorIds)
-          .lte('transaction_date', monthEnd)
-          .order('id', { ascending: true })
-      )
-
-      for (const tx of idleTxRows) {
-        const key = `${tx.floor_id}__IDLE__${tx.needle_item_id}`
-        const list = txMap.get(key) || []
-        list.push(tx)
-        txMap.set(key, list)
-      }
-    }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // STEP 6: Batch BNR Records (Summed within selected month range)
-    // ─────────────────────────────────────────────────────────────────────────
-    const bnrMap = new Map<string, number>() // key: `${floor_id}__${category}__${needle_item_id}`
-    try {
-      const bnrRows = await fetchAllRowsPaginated<any>(() =>
-        admin
-          .from('needle_bnr_records')
-          .select('id, needle_item_id, floor_id, category, quantity')
-          .gte('record_date', monthStart)
-          .lte('record_date', monthEnd)
-          .in('floor_id', params.floorIds)
-          .in('category', params.categories)
-          .order('id', { ascending: true })
-      )
-
-      for (const b of bnrRows) {
-        const cat = (b.category || '').toUpperCase()
-        const key = `${b.floor_id}__${cat}__${b.needle_item_id}`
-        const cur = bnrMap.get(key) || 0
-        bnrMap.set(key, cur + (Number(b.quantity) || 0))
-      }
-    } catch (bnrErr: any) {
-      if (bnrErr?.code === '42P01' || bnrErr?.code === 'PGRST205' || bnrErr?.message?.includes('does not exist')) {
-        // Missing table fallback: treat as 0 BNR
-      } else {
-        throw bnrErr
-      }
+    const bnrMap = new Map<string, number>()
+    for (const b of bnrRows) {
+      const cat = (b.category || '').toUpperCase()
+      const key = `${b.floor_id}__${cat}__${b.needle_item_id}`
+      const cur = bnrMap.get(key) || 0
+      bnrMap.set(key, cur + (Number(b.quantity) || 0))
     }
 
     // ─────────────────────────────────────────────────────────────────────────
     // STEP 7: In-Memory Assembly & Exact Stock Balance Calculation
     // ─────────────────────────────────────────────────────────────────────────
-    // Preserve requested floor order
-    const sortedFloorIds = [...params.floorIds].sort((a, b) => {
+    const sortedFloorIds = [...authorizedFloorIds].sort((a, b) => {
       const orderA = floorMetaMap.get(a)?.sortOrder ?? 0
       const orderB = floorMetaMap.get(b)?.sortOrder ?? 0
       return orderA - orderB
@@ -414,10 +259,10 @@ export async function getBatchMonthlyReportData(params: {
           documentNo: 'QA/03/310',
           versionNo: '01/2026',
         }
+        const catAggMap = txAggByCategory.get(category)
 
         const operatorName = actor.profile?.name || 'System Operator'
 
-        // Assigned items (deduplicated)
         const rawAssignedIds =
           category === 'IDLE'
             ? idleAssignMap.get(`${floorId}__IDLE`) || []
@@ -436,61 +281,14 @@ export async function getBatchMonthlyReportData(params: {
         let totalBnr = 0
 
         const rows: MonthlyReportRowItem[] = assignedItems.map((item, idx) => {
-          const itemTx = txMap.get(`${floorId}__${category}__${item.id}`) || []
-
-          let previous = 0
-          let received = 0
-          let delivery = 0
-          let transfer_in = 0
-          let transfer_out = 0
-          let adjustment = 0
-          let last_transfer_note: string | null = null
-
-          for (const tx of itemTx) {
-            const qty = Number(tx.quantity) || 0
-            const isPrior = tx.transaction_date < monthStart
-            const isWithinReportingPeriod =
-              tx.transaction_date >= monthStart && tx.transaction_date <= monthEnd
-
-            if (isPrior) {
-              switch (tx.transaction_type) {
-                case 'OPENING':
-                case 'RECEIVE':
-                case 'TRANSFER_IN':
-                case 'ADJUSTMENT_IN':
-                  previous += qty
-                  break
-                case 'ISSUE':
-                case 'TRANSFER_OUT':
-                case 'ADJUSTMENT_OUT':
-                  previous -= qty
-                  break
-              }
-            } else if (isWithinReportingPeriod) {
-              switch (tx.transaction_type) {
-                case 'RECEIVE':
-                  received += qty
-                  break
-                case 'ISSUE':
-                  delivery += qty
-                  break
-                case 'TRANSFER_IN':
-                  transfer_in += qty
-                  if (tx.notes) last_transfer_note = tx.notes
-                  break
-                case 'TRANSFER_OUT':
-                  transfer_out += qty
-                  if (tx.notes) last_transfer_note = tx.notes
-                  break
-                case 'ADJUSTMENT_IN':
-                  adjustment += qty
-                  break
-                case 'ADJUSTMENT_OUT':
-                  adjustment -= qty
-                  break
-              }
-            }
-          }
+          const agg = catAggMap?.get(`${floorId}__${item.id}`)
+          const previous = agg?.previous ?? 0
+          const received = agg?.received ?? 0
+          const delivery = agg?.delivery ?? 0
+          const transfer_in = agg?.transfer_in ?? 0
+          const transfer_out = agg?.transfer_out ?? 0
+          const adjustment = agg?.adjustment ?? 0
+          const last_transfer_note: string | null = agg?.last_transfer_note ?? null
 
           const present = previous + received + transfer_in - delivery - transfer_out + adjustment
           const bnr = bnrMap.get(`${floorId}__${category}__${item.id}`) || 0

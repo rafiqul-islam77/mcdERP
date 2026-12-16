@@ -11,7 +11,9 @@ import {
   ORGANOGRAM_DAILY_CHECK_INTERVAL_MS,
 } from '@/lib/refresh/policies'
 import {
+  getAnalyticsCacheEpoch,
   readOrganogramCache,
+  setActiveAnalyticsCacheUser,
   writeOrganogramCache,
 } from '@/lib/offline/phase3-cache-db'
 
@@ -63,6 +65,8 @@ export function OrganogramPageClient({
     }
 
     inFlightRef.current = true
+    setActiveAnalyticsCacheUser(userId)
+    const requestEpoch = getAnalyticsCacheEpoch()
     if (mountedRef.current) {
       setRefreshing(true)
       setErrorMessage(null)
@@ -75,7 +79,7 @@ export function OrganogramPageClient({
       })
       const json = await res.json().catch(() => null)
       if (!res.ok || !json?.success || !json?.data) {
-        if (mountedRef.current) {
+        if (mountedRef.current && requestEpoch === getAnalyticsCacheEpoch()) {
           setErrorMessage(json?.error || 'Failed to refresh Organogram data.')
         }
         return
@@ -83,14 +87,18 @@ export function OrganogramPageClient({
 
       const nextPayload = json.data as OrganogramPagePayload
       const todayDhaka = getDhakaTodayStr()
-      await writeOrganogramCache({
+      const written = await writeOrganogramCache({
         userId,
         scope: 'full',
         permissionScope,
         businessDate: todayDhaka,
         generatedAt: nextPayload.generatedAt,
         payload: nextPayload,
+        expectedEpoch: requestEpoch,
       })
+      if (!written || requestEpoch !== getAnalyticsCacheEpoch()) {
+        return
+      }
 
       if (mountedRef.current) {
         setData(nextPayload)

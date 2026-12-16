@@ -2,6 +2,8 @@
 
 import * as React from 'react'
 import { createPresenceChannel } from '@/lib/presence'
+import { setActiveAnalyticsCacheUser } from '@/lib/offline/phase3-cache-db'
+import { removeAllBrowserRealtimeChannels } from '@/lib/supabase/client'
 import {
   HEARTBEAT_BROADCAST_CHANNEL,
   HEARTBEAT_INTERVAL_MS,
@@ -31,15 +33,27 @@ export function PresenceProvider({
 }) {
   const [onlineUserIds, setOnlineUserIds] = React.useState<string[]>([])
 
+  // Stabilize Presence dependencies using primitive user identifiers so layout rerenders
+  // and ordinary navigation do not tear down and recreate the 'erp-presence' WebSocket channel.
+  const userId = user?.id ?? null
+  const employeeId = user?.profile?.employee_id ?? ''
+  const userName = user?.profile?.name ?? ''
+
   React.useEffect(() => {
-    if (!user || !user.id) return
+    setActiveAnalyticsCacheUser(userId)
+
+    if (!userId) {
+      setOnlineUserIds([])
+      void removeAllBrowserRealtimeChannels()
+      return
+    }
 
     // Connect to Supabase Realtime Presence
     const { cleanup } = createPresenceChannel(
       {
-        id: user.id,
-        employeeId: user.profile.employee_id,
-        name: user.profile.name,
+        id: userId,
+        employeeId,
+        name: userName,
       },
       (activeIds) => {
         setOnlineUserIds(activeIds)
@@ -48,11 +62,11 @@ export function PresenceProvider({
 
     return () => {
       cleanup()
+      setOnlineUserIds([])
     }
-  }, [user])
+  }, [userId, employeeId, userName])
 
   // Hourly HTTP heartbeat decoupled from WebSocket presence and object-reference churn
-  const userId = user?.id ?? null
   React.useEffect(() => {
     if (!userId) return
 

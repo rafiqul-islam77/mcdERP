@@ -229,7 +229,7 @@ test('Reliability 1: recoverStuckSyncingOps recovers abandoned in-flight syncing
   assert.equal(recovered, 1, 'Must recover exactly 1 abandoned syncing operation')
 
   currentOps = await dbModule.getPendingOperations(sheetKey)
-  assert.equal(currentOps[0].status, 'pending', 'Status must be restored to pending')
+  assert.equal(currentOps[0].status, 'uncertain', 'Status must be marked uncertain so recovery checks server receipt before replay')
   assert.equal(currentOps[0].client_operation_id, originalClientId, 'Client operation ID must be preserved for server idempotency')
 });
 

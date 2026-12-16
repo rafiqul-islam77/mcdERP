@@ -45,9 +45,10 @@ function loadTsModule(relPath, deps = {}) {
 
 function createStatefulMockSupabase({
   initialTransactions = [],
-  rpcMode = 'missing',
+  rpcMode = 'atomic',
   failOnTableUpdate = null,
 } = {}) {
+  const transferHelpers = loadTsModule('src/lib/transfers/transfer-helpers.ts')
   const floors = [
     { id: 'floor-a', name: 'A Floor', code: 'A', active: true, sort_order: 1 },
     { id: 'floor-b', name: 'B Floor', code: 'B', active: true, sort_order: 2 },
@@ -254,6 +255,272 @@ function createStatefulMockSupabase({
         }
         if (typeof rpcMode === 'function') {
           return rpcMode(fnName, params, tables)
+        }
+        if (rpcMode === 'atomic') {
+          const table =
+            params.p_category === 'NEW'
+              ? tables.needle_new_transactions || runningTransactions
+              : runningTransactions
+
+          if (params.p_operation_id) {
+            const hist = tables.needle_floor_transfer_history.find(
+              (h) => h.operation_id === params.p_operation_id
+            )
+            if (hist) {
+              return {
+                data: {
+                  success: true,
+                  idempotent: true,
+                  transfer_out_id: hist.transfer_out_id,
+                  transfer_in_id: hist.transfer_in_id,
+                  transfer_group_id: hist.transfer_group_id,
+                  old_data: hist.previous_data,
+                  new_data: hist.new_data,
+                },
+                error: null,
+              }
+            }
+          }
+
+          if (fnName === 'edit_needle_floor_transfer_atomic') {
+            const outRow = table.find(
+              (r) => r.id === params.p_transfer_out_id && r.transaction_type === 'TRANSFER_OUT'
+            )
+            if (!outRow) {
+              return { data: null, error: { code: 'P0001', message: 'Transfer record not found' } }
+            }
+            const resolved = transferHelpers.resolveTransferPairFromRows({
+              outRow,
+              candidateInRows: table.filter(
+                (r) =>
+                  r.transaction_type === 'TRANSFER_IN' &&
+                  r.transaction_date === outRow.transaction_date &&
+                  r.needle_item_id === outRow.needle_item_id
+              ),
+              floors,
+            })
+            if (!resolved.inRow) {
+              return {
+                data: null,
+                error: { code: 'P0001', message: 'Matching destination TRANSFER_IN record could not be resolved' },
+              }
+            }
+
+            const oldToFloorId = resolved.inRow.floor_id
+            const fromDelta = Number(outRow.quantity) - Number(params.p_new_quantity)
+            if (fromDelta < 0) {
+              const check = transferHelpers.validateChronologicalStockAfterDelta(
+                table.filter((r) => r.floor_id === outRow.floor_id && r.needle_item_id === outRow.needle_item_id),
+                outRow.transaction_date,
+                fromDelta
+              )
+              if (!check.valid) {
+                return {
+                  data: null,
+                  error: {
+                    code: 'P0001',
+                    message: `Cannot update transfer: insufficient available stock on source Floor (${resolved.fromFloorName}) on ${check.failingDate}.`,
+                  },
+                }
+              }
+            }
+
+            const oldToDelta =
+              params.p_new_to_floor_id === oldToFloorId
+                ? Number(params.p_new_quantity) - Number(outRow.quantity)
+                : -Number(outRow.quantity)
+            if (oldToDelta < 0) {
+              const checkTo = transferHelpers.validateChronologicalStockAfterDelta(
+                table.filter((r) => r.floor_id === oldToFloorId && r.needle_item_id === outRow.needle_item_id),
+                outRow.transaction_date,
+                oldToDelta
+              )
+              if (!checkTo.valid) {
+                return {
+                  data: null,
+                  error: {
+                    code: 'P0001',
+                    message: `Cannot update transfer: the destination Floor (${resolved.toFloorName}) has insufficient available stock on ${checkTo.failingDate}.`,
+                  },
+                }
+              }
+            }
+
+            const newToFloor = floors.find((f) => f.id === params.p_new_to_floor_id)
+            const { outNotes, inNotes } = transferHelpers.buildTransferNotes({
+              fromFloorName: resolved.fromFloorName,
+              toFloorName: newToFloor?.name || '',
+              receiverName: params.p_new_receiver_name,
+            })
+
+            if (
+              typeof failOnTableUpdate === 'function' &&
+              (failOnTableUpdate({ notes: outNotes }) || failOnTableUpdate({ notes: inNotes }))
+            ) {
+              return {
+                data: null,
+                error: { code: 'P0001', message: 'Simulated atomic transaction failure rolled back cleanly' },
+              }
+            }
+
+            const oldData = {
+              transfer_out_id: outRow.id,
+              transfer_in_id: resolved.inRow.id,
+              from_floor_id: outRow.floor_id,
+              from_floor_name: resolved.fromFloorName,
+              to_floor_id: oldToFloorId,
+              to_floor_name: resolved.toFloorName,
+              quantity: Number(outRow.quantity),
+              receiver_name: resolved.receiverName,
+              req_no: outRow.req_no,
+            }
+
+            outRow.quantity = params.p_new_quantity
+            outRow.req_no = params.p_new_req_no
+            outRow.notes = outNotes
+            let nextInId = resolved.inRow.id
+            if (params.p_new_to_floor_id === oldToFloorId) {
+              resolved.inRow.quantity = params.p_new_quantity
+              resolved.inRow.req_no = params.p_new_req_no
+              resolved.inRow.notes = inNotes
+            } else {
+              const idx = table.findIndex((r) => r.id === resolved.inRow.id)
+              if (idx >= 0) table.splice(idx, 1)
+              nextInId = `mock-in-${seq++}`
+              table.push({
+                id: nextInId,
+                transaction_date: outRow.transaction_date,
+                floor_id: params.p_new_to_floor_id,
+                needle_item_id: outRow.needle_item_id,
+                transaction_type: 'TRANSFER_IN',
+                quantity: params.p_new_quantity,
+                req_no: params.p_new_req_no,
+                notes: inNotes,
+                transfer_group_id: outRow.transfer_group_id,
+                created_at: new Date().toISOString(),
+              })
+            }
+
+            const newData = {
+              transfer_out_id: outRow.id,
+              transfer_in_id: nextInId,
+              from_floor_id: outRow.floor_id,
+              to_floor_id: params.p_new_to_floor_id,
+              quantity: params.p_new_quantity,
+              receiver_name: params.p_new_receiver_name,
+              req_no: params.p_new_req_no,
+            }
+
+            tables.needle_floor_transfer_history.push({
+              id: `mock-hist-${seq++}`,
+              transfer_group_id: outRow.transfer_group_id || null,
+              transfer_out_id: outRow.id,
+              transfer_in_id: nextInId,
+              category: params.p_category,
+              status: 'edited',
+              needle_item_id: outRow.needle_item_id,
+              transfer_date: outRow.transaction_date,
+              from_floor_id: outRow.floor_id,
+              to_floor_id: params.p_new_to_floor_id,
+              quantity: params.p_new_quantity,
+              receiver_name: params.p_new_receiver_name,
+              req_no: params.p_new_req_no,
+              previous_data: oldData,
+              new_data: newData,
+              operation_id: params.p_operation_id || null,
+            })
+
+            return {
+              data: {
+                success: true,
+                idempotent: false,
+                transfer_out_id: outRow.id,
+                transfer_in_id: nextInId,
+                transfer_group_id: outRow.transfer_group_id,
+                old_data: oldData,
+                new_data: newData,
+              },
+              error: null,
+            }
+          }
+
+          if (fnName === 'delete_needle_floor_transfer_atomic') {
+            const outRow = table.find(
+              (r) => r.id === params.p_transfer_out_id && r.transaction_type === 'TRANSFER_OUT'
+            )
+            if (!outRow) {
+              return { data: null, error: { code: 'P0001', message: 'Transfer record not found' } }
+            }
+            const resolved = transferHelpers.resolveTransferPairFromRows({
+              outRow,
+              candidateInRows: table.filter(
+                (r) =>
+                  r.transaction_type === 'TRANSFER_IN' &&
+                  r.transaction_date === outRow.transaction_date &&
+                  r.needle_item_id === outRow.needle_item_id
+              ),
+              floors,
+            })
+            if (!resolved.inRow) {
+              return {
+                data: null,
+                error: { code: 'P0001', message: 'Matching destination TRANSFER_IN record could not be resolved' },
+              }
+            }
+            const check = transferHelpers.validateChronologicalStockAfterDelta(
+              table.filter((r) => r.floor_id === resolved.inRow.floor_id && r.needle_item_id === outRow.needle_item_id),
+              outRow.transaction_date,
+              -Number(outRow.quantity)
+            )
+            if (!check.valid) {
+              return {
+                data: null,
+                error: {
+                  code: 'P0001',
+                  message: `Cannot delete this transfer. The destination Floor (${resolved.toFloorName}) has insufficient available stock on ${check.failingDate}.`,
+                },
+              }
+            }
+
+            const oldData = {
+              transfer_out_id: outRow.id,
+              transfer_in_id: resolved.inRow.id,
+              from_floor_id: outRow.floor_id,
+              to_floor_id: resolved.inRow.floor_id,
+              quantity: Number(outRow.quantity),
+            }
+            tables.needle_floor_transfer_history.push({
+              id: `mock-hist-${seq++}`,
+              transfer_group_id: outRow.transfer_group_id || null,
+              transfer_out_id: outRow.id,
+              transfer_in_id: resolved.inRow.id,
+              category: params.p_category,
+              status: 'cancelled',
+              needle_item_id: outRow.needle_item_id,
+              transfer_date: outRow.transaction_date,
+              from_floor_id: outRow.floor_id,
+              to_floor_id: resolved.inRow.floor_id,
+              quantity: Number(outRow.quantity),
+              previous_data: oldData,
+              new_data: null,
+              operation_id: params.p_operation_id || null,
+            })
+            for (let i = table.length - 1; i >= 0; i--) {
+              if (table[i].id === outRow.id || table[i].id === resolved.inRow.id) {
+                table.splice(i, 1)
+              }
+            }
+            return {
+              data: {
+                success: true,
+                idempotent: false,
+                transfer_out_id: outRow.id,
+                transfer_in_id: resolved.inRow.id,
+                old_data: oldData,
+              },
+              error: null,
+            }
+          }
         }
         return { data: null, error: { code: '42883', message: 'missing rpc' } }
       },
