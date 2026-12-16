@@ -1,13 +1,14 @@
 'use client'
 
 import * as React from 'react'
-import { Check, Loader2, AlertCircle, Edit3, WifiOff, AlertTriangle } from 'lucide-react'
+import { Check, Loader2, AlertCircle, Edit3, WifiOff, AlertTriangle, HelpCircle } from 'lucide-react'
 
 export type SaveStatus =
   | 'idle'
   | 'draft'
   | 'saving'
   | 'syncing'
+  | 'uncertain'
   | 'saved'
   | 'offline'
   | 'error'
@@ -58,6 +59,27 @@ export function SaveStatusIndicator({
       <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 transition-colors duration-150 select-none">
         <Loader2 className="w-3 h-3 text-blue-600 animate-spin" />
         <span>Saving...</span>
+      </div>
+    )
+  }
+
+  if (status === 'uncertain') {
+    return (
+      <div
+        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 select-none"
+        title={errorMessage || 'Connection interrupted after submit. Verifying server outcome safely before retrying.'}
+      >
+        <HelpCircle className="w-3 h-3 text-amber-600" />
+        <span>Verifying outcome • {pendingCount} pending</span>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="underline hover:text-amber-950 dark:hover:text-amber-100 ml-0.5 font-semibold text-[11px]"
+          >
+            Verify &amp; Sync
+          </button>
+        )}
       </div>
     )
   }

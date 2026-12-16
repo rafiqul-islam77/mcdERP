@@ -45,6 +45,51 @@ function getCategoryTableNames(category: DailyEntryCategory) {
   }
 }
 
+function buildDailyEntryCellPayloadHash(params: {
+  category: DailyEntryCategory | string
+  floorId: string
+  date: string
+  needleItemId: string
+  field: 'received' | 'delivery' | 'bnr'
+  value: number
+  reqNo?: string | null
+}): string {
+  const n = Number(params.value)
+  const req = params.field === 'received' ? (params.reqNo ?? '').trim() : ''
+  return [
+    String(params.category).toUpperCase(),
+    params.floorId,
+    params.date,
+    params.needleItemId,
+    params.field,
+    Number.isFinite(n) ? String(n) : 'NaN',
+    req,
+  ].join(':')
+}
+
+function buildTransferCreatePayloadHash(params: {
+  category: DailyEntryCategory | string
+  fromFloorId: string
+  toFloorId: string
+  needleItemId: string
+  quantity: number
+  date: string
+  receiverName: string
+  reqNo?: string | null
+}): string {
+  const n = Number(params.quantity)
+  return [
+    String(params.category).toUpperCase(),
+    params.fromFloorId,
+    params.toFloorId,
+    params.needleItemId,
+    Number.isFinite(n) ? String(n) : 'NaN',
+    params.date,
+    params.receiverName.trim(),
+    (params.reqNo ?? '').trim(),
+  ].join(':')
+}
+
 // Generate unique, stable requisition number
 export async function generateReqNo(dateStr: string, _itemCode?: string): Promise<string> {
   const cleanDate = dateStr.replace(/[^0-9]/g, '') || getDhakaTodayStr().replace(/-/g, '')
@@ -624,6 +669,121 @@ export async function saveDailyEntryCellAction(params: {
   const tables = getCategoryTableNames(params.category)
 
   try {
+    const payloadHash = buildDailyEntryCellPayloadHash({
+      category: params.category,
+      floorId: params.floorId,
+      date: params.date,
+      needleItemId: params.needleItemId,
+      field: params.field,
+      value: params.value,
+      reqNo: params.reqNo,
+    })
+
+    // Attempt PostgreSQL atomic single-cell save RPC first (Phase 5)
+    const hasRpcFn = typeof (admin as { rpc?: unknown }).rpc === 'function'
+    const { data: rpcCellData, error: rpcCellErr } = hasRpcFn
+      ? await admin.rpc('upsert_daily_entry_cell_atomic', {
+          p_operation_id: params.clientOperationId || null,
+          p_actor_id: actor.profile.id,
+          p_category: params.category,
+          p_floor_id: params.floorId,
+          p_entry_date: params.date,
+          p_needle_item_id: params.needleItemId,
+          p_field: params.field,
+          p_value: params.value,
+          p_req_no: params.reqNo ?? null,
+          p_payload_hash: payloadHash,
+        })
+      : { data: null, error: { code: '42883', message: 'rpc mock unavailable' } }
+
+    const rpcCellObj =
+      !rpcCellErr && rpcCellData && typeof rpcCellData === 'object'
+        ? (rpcCellData as Record<string, unknown>)
+        : null
+    const isAtomicCellRpcResponse = Boolean(
+      rpcCellObj && ('idempotent' in rpcCellObj || 'is_conflict' in rpcCellObj)
+    )
+
+    if (isAtomicCellRpcResponse && rpcCellObj) {
+      if (rpcCellObj.success === false) {
+        return {
+          success: false,
+          error:
+            typeof rpcCellObj.error === 'string'
+              ? rpcCellObj.error
+              : 'Cell save rejected by authoritative validation.',
+        }
+      }
+
+      if (!rpcCellObj.idempotent) {
+        await createAuditLog({
+          actorUserId: actor.profile.id,
+          eventType:
+            params.field === 'bnr'
+              ? 'NEEDLE_DAILY_BNR_SAVED'
+              : params.field === 'received'
+                ? 'NEEDLE_DAILY_RECEIVE_SAVED'
+                : 'NEEDLE_DAILY_ISSUE_SAVED',
+          entityType: params.field === 'bnr' ? 'needle_bnr_records' : tables.transactions,
+          entityId:
+            typeof rpcCellObj.row_id === 'string' ? rpcCellObj.row_id : params.needleItemId,
+          newData: {
+            quantity: params.value,
+            field: params.field,
+            date: params.date,
+            floor_id: params.floorId,
+            operation_id: params.clientOperationId || null,
+          },
+        })
+      }
+
+      const updatedSheetRes = await getDailyEntrySheetAction({
+        date: params.date,
+        floorId: params.floorId,
+        category: params.category,
+      })
+      if (!updatedSheetRes.success || !updatedSheetRes.data) {
+        return {
+          success: false,
+          error:
+            updatedSheetRes.error ||
+            'Saved mutation but failed to reload updated sheet state.',
+        }
+      }
+      const updatedRow = updatedSheetRes.data.rows.find(
+        (r) => r.needle_item_id === params.needleItemId
+      )
+      if (!updatedRow) {
+        throw new Error('Needle row not found after update')
+      }
+      revalidatePath('/regular-needle/daily-entry')
+      revalidatePath('/running-needle/daily-entry')
+      revalidatePath('/new-needle/daily-entry')
+      revalidatePath('/idle-needle/daily-entry')
+      revalidatePath('/needle/daily-entry')
+      revalidatePath('/broken-needle/daily-entry')
+
+      return {
+        success: true,
+        data: {
+          previous: updatedRow.previous,
+          received: updatedRow.received,
+          delivery: updatedRow.delivery,
+          present: updatedRow.present,
+          bnr: updatedRow.bnr,
+          req_no: updatedRow.req_no,
+        },
+      }
+    }
+
+    if (
+      rpcCellErr &&
+      !['42883', 'PGRST202'].includes(rpcCellErr.code || '')
+    ) {
+      throw rpcCellErr
+    }
+
+    // Compatibility fallback when Phase 5 RPC is absent (pre-migration / test mocks)
     // 2. Ensure daily sheet header exists
     let sheetId: string | null = null
     let existingSheetReqNo: string | null = null
@@ -709,7 +869,24 @@ export async function saveDailyEntryCellAction(params: {
 
       if (bnrLookupErr) throw bnrLookupErr
 
-      if (params.value > 0) {
+        if (params.clientOperationId) {
+          const { data: dupBnr, error: dupBnrErr } = await admin
+            .from('needle_bnr_records')
+            .select('id, quantity')
+            .eq('client_operation_id', params.clientOperationId)
+            .maybeSingle()
+          if (dupBnrErr) throw dupBnrErr
+          if (dupBnr) {
+            if (Number(dupBnr.quantity) !== Number(params.value)) {
+              return {
+                success: false,
+                error: 'OPERATION_ID_PAYLOAD_MISMATCH: Operation ID reused with different payload.',
+              }
+            }
+          }
+        }
+
+        if (params.value > 0) {
         const { data: upsertedBnr, error: bnrUpsertErr } = await admin
           .from('needle_bnr_records')
           .upsert(
@@ -721,6 +898,7 @@ export async function saveDailyEntryCellAction(params: {
               category: params.category,
               quantity: params.value,
               updated_by: actor.profile.id,
+              ...(params.clientOperationId ? { client_operation_id: params.clientOperationId } : {}),
             },
             { onConflict: 'record_date,floor_id,needle_item_id,category' }
           )
@@ -830,6 +1008,7 @@ export async function saveDailyEntryCellAction(params: {
               quantity: params.value,
               daily_sheet_id: sheetId,
               updated_by: actor.profile.id,
+              ...(params.clientOperationId ? { client_operation_id: params.clientOperationId } : {}),
               ...(targetType === 'RECEIVE' ? { req_no: reqNo || existingTargetTx.req_no } : {}),
             })
             .eq('id', existingTargetTx.id)
@@ -848,6 +1027,7 @@ export async function saveDailyEntryCellAction(params: {
               quantity: params.value,
               req_no: reqNo,
               daily_sheet_id: sheetId,
+              ...(params.clientOperationId ? { client_operation_id: params.clientOperationId } : {}),
               created_by: actor.profile.id,
               updated_by: actor.profile.id,
             })
@@ -948,7 +1128,8 @@ export async function transferFloorStockAction(params: {
   quantity: number
   receiverName: string
   reqNo?: string
-}): Promise<ActionResult<{ remainingStock: number }>> {
+  operationId?: string | null
+}): Promise<ActionResult<{ remainingStock: number; idempotent?: boolean; transferGroupId?: string | null }>> {
   const actor = await requireActiveAccount()
 
   // 1. Authorization & validations
@@ -971,143 +1152,82 @@ export async function transferFloorStockAction(params: {
 
   const admin = getAdminClient()
   const reqNumber = params.reqNo?.trim() || (await generateReqNo(params.date))
+  const payloadHash = buildTransferCreatePayloadHash({
+    category: params.category,
+    fromFloorId: params.fromFloorId,
+    toFloorId: params.toFloorId,
+    needleItemId: params.needleItemId,
+    quantity: params.quantity,
+    date: params.date,
+    receiverName: params.receiverName,
+    reqNo: params.reqNo ?? null,
+  })
 
   try {
-    // Attempt RPC first (defined in migration)
-    const { data: rpcResult, error: rpcErr } = await admin.rpc('transfer_needle_stock_atomic', {
-      p_category: params.category,
-      p_from_floor_id: params.fromFloorId,
-      p_to_floor_id: params.toFloorId,
-      p_needle_item_id: params.needleItemId,
-      p_quantity: params.quantity,
-      p_transaction_date: params.date,
-      p_req_no: reqNumber,
-      p_receiver_name: params.receiverName.trim(),
-      p_actor_id: actor.profile.id,
-    })
+    // Strictly require PostgreSQL atomic transfer RPC (never run partial multi-query fallbacks)
+    const hasRpcFn = typeof (admin as { rpc?: unknown }).rpc === 'function'
+    const { data: rpcResult, error: rpcErr } = hasRpcFn
+      ? await admin.rpc('transfer_needle_stock_atomic', {
+          p_category: params.category,
+          p_from_floor_id: params.fromFloorId,
+          p_to_floor_id: params.toFloorId,
+          p_needle_item_id: params.needleItemId,
+          p_quantity: params.quantity,
+          p_transaction_date: params.date,
+          p_req_no: reqNumber,
+          p_receiver_name: params.receiverName.trim(),
+          p_actor_id: actor.profile.id,
+          p_operation_id: params.operationId || null,
+          p_payload_hash: payloadHash,
+        })
+      : { data: null, error: { code: '42883', message: 'rpc mock unavailable' } }
 
     if (rpcErr) {
-      // If RPC is missing in schema, execute fallback with strict balance check
-      if (['42883', 'PGRST202'].includes(rpcErr.code)) {
-        const tables = getCategoryTableNames(params.category)
-
-        // Verify available stock on source floor (paginated cleanly)
-        const txs = await fetchAllRowsPaginated<any>(() =>
-          admin
-            .from(tables.transactions)
-            .select('id, transaction_type, quantity')
-            .eq('floor_id', params.fromFloorId)
-            .eq('needle_item_id', params.needleItemId)
-            .lte('transaction_date', params.date)
-            .order('id', { ascending: true })
-        )
-
-        let available = 0
-        for (const t of txs) {
-          const q = Number(t.quantity) || 0
-          if (['OPENING', 'RECEIVE', 'TRANSFER_IN', 'ADJUSTMENT_IN'].includes(t.transaction_type)) available += q
-          if (['ISSUE', 'TRANSFER_OUT', 'ADJUSTMENT_OUT'].includes(t.transaction_type)) available -= q
+      if (['42883', 'PGRST202'].includes(rpcErr.code || '')) {
+        return {
+          success: false,
+          error:
+            'Atomic transfer database function is unavailable or pending migration. No partial stock movement was committed.',
         }
-
-        if (params.quantity > available) {
-          return {
-            success: false,
-            error: `Transfer rejected: requested quantity (${params.quantity}) exceeds available stock (${available}).`,
-          }
-        }
-
-        const { data: toFloor } = await admin.from('floors').select('name').eq('id', params.toFloorId).single()
-        const { data: fromFloor } = await admin.from('floors').select('name').eq('id', params.fromFloorId).single()
-
-        // Insert TRANSFER_OUT
-        const { data: outRow, error: outErr } = await admin
-          .from(tables.transactions)
-          .insert({
-            transaction_date: params.date,
-            floor_id: params.fromFloorId,
-            needle_item_id: params.needleItemId,
-            transaction_type: 'TRANSFER_OUT',
-            quantity: params.quantity,
-            req_no: reqNumber,
-            notes: `To: ${toFloor?.name || 'Floor'} | Receiver: ${params.receiverName.trim()}`,
-            created_by: actor.profile.id,
-            updated_by: actor.profile.id,
-          })
-          .select('id')
-          .single()
-        if (outErr || !outRow) throw outErr || new Error('Failed to record TRANSFER_OUT.')
-
-        // Insert TRANSFER_IN (compensate TRANSFER_OUT if this fails)
-        const { data: inRow, error: inErr } = await admin
-          .from(tables.transactions)
-          .insert({
-            transaction_date: params.date,
-            floor_id: params.toFloorId,
-            needle_item_id: params.needleItemId,
-            transaction_type: 'TRANSFER_IN',
-            quantity: params.quantity,
-            req_no: reqNumber,
-            notes: `From: ${fromFloor?.name || 'Floor'} | Receiver: ${params.receiverName.trim()}`,
-            created_by: actor.profile.id,
-            updated_by: actor.profile.id,
-          })
-          .select('id')
-          .single()
-        if (inErr || !inRow) {
-          await admin.from(tables.transactions).delete().eq('id', outRow.id)
-          throw inErr || new Error('Failed to record TRANSFER_IN.')
-        }
-
-        await createAuditLog({
-          actorUserId: actor.profile.id,
-          eventType: 'NEEDLE_DAILY_TRANSFER_EXECUTED',
-          entityType: tables.transactions,
-          entityId: params.needleItemId,
-          newData: {
-            from_floor: params.fromFloorId,
-            to_floor: params.toFloorId,
-            quantity: params.quantity,
-            receiver: params.receiverName.trim(),
-            req_no: reqNumber,
-          },
-        })
-
-        revalidatePath('/needle/daily-entry')
-        revalidatePath('/broken-needle/daily-entry')
-        revalidatePath('/idle-needle/daily-entry')
-    revalidatePath('/needle/daily-entry')
-
-        return { success: true, data: { remainingStock: available - params.quantity } }
       }
-
-      throw rpcErr
+      return { success: false, error: rpcErr.message || 'Transfer failed.' }
     }
 
-    await createAuditLog({
-      actorUserId: actor.profile.id,
-      eventType: 'NEEDLE_DAILY_TRANSFER_EXECUTED',
-      entityType: 'needle_transfers',
-      entityId: params.needleItemId,
-      newData: {
-        from_floor: params.fromFloorId,
-        to_floor: params.toFloorId,
-        quantity: params.quantity,
-        receiver: params.receiverName.trim(),
-        req_no: reqNumber,
-      },
-    })
+    const rpcObj = (rpcResult || {}) as Record<string, unknown>
+    const isIdempotent = Boolean(rpcObj.idempotent)
+
+    if (!isIdempotent) {
+      await createAuditLog({
+        actorUserId: actor.profile.id,
+        eventType: 'NEEDLE_DAILY_TRANSFER_EXECUTED',
+        entityType: 'needle_transfers',
+        entityId: params.needleItemId,
+        newData: {
+          from_floor: params.fromFloorId,
+          to_floor: params.toFloorId,
+          quantity: params.quantity,
+          receiver: params.receiverName.trim(),
+          req_no: reqNumber,
+          operation_id: params.operationId || null,
+        },
+      })
+    }
 
     revalidatePath('/regular-needle/daily-entry')
     revalidatePath('/running-needle/daily-entry')
     revalidatePath('/new-needle/daily-entry')
     revalidatePath('/idle-needle/daily-entry')
     revalidatePath('/needle/daily-entry')
-    revalidatePath('/needle/daily-entry')
     revalidatePath('/broken-needle/daily-entry')
 
     return {
       success: true,
-      data: { remainingStock: (rpcResult as any)?.remaining_stock ?? 0 },
+      data: {
+        remainingStock: Number(rpcObj.remaining_stock ?? 0),
+        idempotent: isIdempotent,
+        transferGroupId:
+          typeof rpcObj.transfer_group_id === 'string' ? rpcObj.transfer_group_id : null,
+      },
     }
   } catch (err: any) {
     console.error('[transferFloorStockAction] error:', err)
@@ -1322,9 +1442,98 @@ export interface BatchSyncOperationResult {
   id: string
   client_operation_id: string
   success: boolean
+  idempotent?: boolean
   error?: string
   isConflict?: boolean
   availableStock?: number
+}
+
+/**
+ * Authoritatively checks durable server receipts (and legacy client_operation_id columns)
+ * so interrupted / uncertain saves can determine whether Postgres committed before network drop.
+ */
+export async function checkDailyEntryOperationStatusAction(params: {
+  date: string
+  floorId: string
+  category: DailyEntryCategory
+  operationIds: string[]
+}): Promise<ActionResult<{ committedOperationIds: string[] }>> {
+  const actor = await requireActiveAccount()
+  if (!isUserAuthorizedForFloor(actor, params.floorId)) {
+    return { success: false, error: 'Unauthorized: You do not have access to this floor.' }
+  }
+  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  if (!hasCat) {
+    return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
+  }
+
+  const cleanIds = Array.from(new Set(params.operationIds.filter(Boolean)))
+  if (cleanIds.length === 0) {
+    return { success: true, data: { committedOperationIds: [] } }
+  }
+
+  const admin = getAdminClient()
+  const tables = getCategoryTableNames(params.category)
+  const committed = new Set<string>()
+
+  try {
+    // 1. Check durable operation receipts table (survives updates & 0-deletes)
+    try {
+      const { data: receipts, error: receiptErr } = await admin
+        .from('needle_operation_receipts')
+        .select('operation_id, status')
+        .eq('actor_user_id', actor.profile.id)
+        .in('operation_id', cleanIds)
+
+      if (!receiptErr && Array.isArray(receipts)) {
+        for (const r of receipts) {
+          if (r.operation_id && r.status === 'COMMITTED') {
+            committed.add(r.operation_id as string)
+          }
+        }
+      } else if (receiptErr && !['42P01', 'PGRST205', '42883'].includes(receiptErr.code || '')) {
+        throw receiptErr
+      }
+    } catch (recErr: unknown) {
+      if (recErr instanceof Error && !recErr.message.includes('needle_operation_receipts')) {
+        throw recErr
+      }
+    }
+
+    // 2. Fallback check against transaction/BNR client_operation_id for legacy/unmigrated rows
+    const unresolved = cleanIds.filter((id) => !committed.has(id))
+    if (unresolved.length > 0) {
+      const [{ data: txRows }, { data: bnrRows }] = await Promise.all([
+        admin
+          .from(tables.transactions)
+          .select('client_operation_id')
+          .eq('floor_id', params.floorId)
+          .in('client_operation_id', unresolved),
+        admin
+          .from('needle_bnr_records')
+          .select('client_operation_id')
+          .eq('floor_id', params.floorId)
+          .in('client_operation_id', unresolved),
+      ])
+
+      for (const r of txRows || []) {
+        if (r.client_operation_id) committed.add(r.client_operation_id as string)
+      }
+      for (const r of bnrRows || []) {
+        if (r.client_operation_id) committed.add(r.client_operation_id as string)
+      }
+    }
+
+    return {
+      success: true,
+      data: { committedOperationIds: Array.from(committed) },
+    }
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Unable to verify operation status.',
+    }
+  }
 }
 
 /**
@@ -1446,7 +1655,7 @@ export async function batchSyncDailyEntryAction(params: {
       }
     }
 
-    // 2. Process each operation sequentially with validation
+    // 2. Process each operation sequentially via PostgreSQL atomic RPC (with compatibility fallback when unmigrated)
     for (const op of params.operations) {
       try {
         if (op.value < 0 || isNaN(op.value)) {
@@ -1457,6 +1666,109 @@ export async function batchSyncDailyEntryAction(params: {
             error: 'Value must be a positive number.',
           })
           continue
+        }
+
+        const payloadHash = buildDailyEntryCellPayloadHash({
+          category: params.category,
+          floorId: params.floorId,
+          date: params.date,
+          needleItemId: op.needle_item_id,
+          field: op.field,
+          value: op.value,
+          reqNo: op.req_no,
+        })
+
+        const hasRpcFn = typeof (admin as { rpc?: unknown }).rpc === 'function'
+        const { data: rpcOpData, error: rpcOpErr } = hasRpcFn
+          ? await admin.rpc('upsert_daily_entry_cell_atomic', {
+              p_operation_id: op.client_operation_id || null,
+              p_actor_id: actor.profile.id,
+              p_category: params.category,
+              p_floor_id: params.floorId,
+              p_entry_date: params.date,
+              p_needle_item_id: op.needle_item_id,
+              p_field: op.field,
+              p_value: op.value,
+              p_req_no: op.req_no ?? null,
+              p_payload_hash: payloadHash,
+            })
+          : { data: null, error: { code: '42883', message: 'rpc mock unavailable' } }
+
+        const rpcOpObj =
+          !rpcOpErr && rpcOpData && typeof rpcOpData === 'object'
+            ? (rpcOpData as Record<string, unknown>)
+            : null
+        const isAtomicOpResponse = Boolean(
+          rpcOpObj && ('idempotent' in rpcOpObj || 'is_conflict' in rpcOpObj)
+        )
+
+        if (isAtomicOpResponse && rpcOpObj) {
+          if (rpcOpObj.success === true) {
+            if (op.field === 'received' && op.req_no && !currentSheetReqNo) {
+              currentSheetReqNo = op.req_no.trim()
+            }
+            results.push({
+              id: op.id,
+              client_operation_id: op.client_operation_id,
+              success: true,
+              idempotent: Boolean(rpcOpObj.idempotent),
+            })
+          } else {
+            results.push({
+              id: op.id,
+              client_operation_id: op.client_operation_id,
+              success: false,
+              isConflict: Boolean(rpcOpObj.is_conflict),
+              availableStock:
+                typeof rpcOpObj.available_stock === 'number'
+                  ? rpcOpObj.available_stock
+                  : undefined,
+              error:
+                typeof rpcOpObj.error === 'string'
+                  ? rpcOpObj.error
+                  : 'Operation rejected by server validation.',
+            })
+          }
+          continue
+        }
+
+        if (rpcOpErr && !['42883', 'PGRST202'].includes(rpcOpErr.code || '')) {
+          throw rpcOpErr
+        }
+
+        // Compatibility path when upsert_daily_entry_cell_atomic RPC is unavailable (test mocks / pre-migration)
+        // Check durable receipt table if present (ignore missing table errors in lightweight mocks)
+        if (op.client_operation_id) {
+          try {
+            const { data: existingReceipt, error: recErr } = await admin
+              .from('needle_operation_receipts')
+              .select('actor_user_id, payload_hash, status')
+              .eq('operation_id', op.client_operation_id)
+              .maybeSingle()
+            if (!recErr && existingReceipt) {
+              if (existingReceipt.actor_user_id !== actor.profile.id) {
+                throw new Error('Unauthorized: operation receipt belongs to another user.')
+              }
+              if (existingReceipt.payload_hash !== payloadHash) {
+                throw new Error('OPERATION_ID_PAYLOAD_MISMATCH: Operation ID reused with different payload.')
+              }
+              results.push({
+                id: op.id,
+                client_operation_id: op.client_operation_id,
+                success: true,
+                idempotent: true,
+              })
+              continue
+            }
+          } catch (recLookupErr: unknown) {
+            if (
+              recLookupErr instanceof Error &&
+              (recLookupErr.message.includes('OPERATION_ID_PAYLOAD_MISMATCH') ||
+                recLookupErr.message.includes('Unauthorized'))
+            ) {
+              throw recLookupErr
+            }
+          }
         }
 
         // BNR Field
@@ -1656,6 +1968,27 @@ export async function batchSyncDailyEntryAction(params: {
             .select('id')
           if (delTxErr || !delTx || delTx.length === 0) {
             throw delTxErr || new Error('Failed to delete zero transaction row.')
+          }
+        }
+
+        if (op.client_operation_id) {
+          try {
+            await admin
+              .from('needle_operation_receipts')
+              .insert({
+                operation_id: op.client_operation_id,
+                actor_user_id: actor.profile.id,
+                operation_type: 'DAILY_ENTRY_CELL',
+                category: params.category,
+                floor_id: params.floorId,
+                entry_date: params.date,
+                needle_item_id: op.needle_item_id,
+                payload_hash: payloadHash,
+                status: 'COMMITTED',
+                result_json: { success: true, idempotent: false },
+              })
+          } catch {
+            // Ignore when needle_operation_receipts table is absent in mocks or pre-migration DB
           }
         }
 

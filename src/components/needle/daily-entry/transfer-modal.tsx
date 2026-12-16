@@ -19,7 +19,19 @@ interface TransferModalProps {
     quantity: number
     receiverName: string
     reqNo?: string
+    operationId: string
   }) => Promise<{ success: boolean; error?: string }>
+}
+
+function generateOperationId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
 }
 
 export function TransferModal({
@@ -36,6 +48,8 @@ export function TransferModal({
   const [reqNo, setReqNo] = React.useState('')
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const operationIdRef = React.useRef<string>(generateOperationId())
+  const lastPayloadSignatureRef = React.useRef<string>('')
 
   // Reset state when opened with a new item
   React.useEffect(() => {
@@ -45,6 +59,8 @@ export function TransferModal({
       setReceiverName('')
       setReqNo('')
       setError(null)
+      operationIdRef.current = generateOperationId()
+      lastPayloadSignatureRef.current = ''
     }
   }, [isOpen, item])
 
@@ -78,6 +94,12 @@ export function TransferModal({
       return
     }
 
+    const payloadSig = `${item.needle_item_id}:${toFloorId}:${qtyNum}:${receiverName.trim()}:${reqNo.trim()}`
+    if (lastPayloadSignatureRef.current && lastPayloadSignatureRef.current !== payloadSig) {
+      operationIdRef.current = generateOperationId()
+    }
+    lastPayloadSignatureRef.current = payloadSig
+
     setIsSubmitting(true)
     try {
       const res = await onConfirm({
@@ -85,6 +107,7 @@ export function TransferModal({
         quantity: qtyNum,
         receiverName: receiverName.trim(),
         reqNo: reqNo.trim() || undefined,
+        operationId: operationIdRef.current,
       })
 
       if (res.success) {

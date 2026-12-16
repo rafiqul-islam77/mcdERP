@@ -15,7 +15,30 @@ import type {
   StockBaselineRecord,
   StockCacheCoverageRecord,
   StockMovementRecord,
+  SyncFailureKind,
 } from '@/types'
+
+function buildDailyEntryCellPayloadHash(params: {
+  category: DailyEntryCategory | string
+  floorId: string
+  date: string
+  needleItemId: string
+  field: 'received' | 'delivery' | 'bnr'
+  value: number
+  reqNo?: string | null
+}): string {
+  const n = Number(params.value)
+  const req = params.field === 'received' ? (params.reqNo ?? '').trim() : ''
+  return [
+    String(params.category).toUpperCase(),
+    params.floorId,
+    params.date,
+    params.needleItemId,
+    params.field,
+    Number.isFinite(n) ? String(n) : 'NaN',
+    req,
+  ].join(':')
+}
 
 const DB_NAME = 'mcd_erp_daily_entry_v1'
 const DB_VERSION = 5
@@ -232,18 +255,41 @@ export async function saveCellDraftAndEnqueueOp(params: {
         const matches: PendingSyncOperation[] = cellQuery.result || []
         // Look for existing pending, failed or conflict entry
         const unconfirmed = matches.find(
-          (m) => m.status === 'pending' || m.status === 'failed' || m.status === 'syncing' || m.status === 'conflict'
+          (m) =>
+            m.status === 'pending' ||
+            m.status === 'failed' ||
+            m.status === 'syncing' ||
+            m.status === 'uncertain' ||
+            m.status === 'conflict'
         )
+        const nextHash = buildDailyEntryCellPayloadHash({
+          category: params.category,
+          floorId: params.floorId,
+          date: params.date,
+          needleItemId: params.needleItemId,
+          field: params.field,
+          value: params.value,
+          reqNo: params.reqNo ?? unconfirmed?.req_no ?? null,
+        })
 
         if (unconfirmed) {
-          // Coalesce: update value and generate new operation ID for the latest intent
+          const sameUncertainIntent =
+            unconfirmed.status === 'uncertain' &&
+            unconfirmed.value === params.value &&
+            (unconfirmed.req_no ?? null) === (params.reqNo !== undefined ? params.reqNo : unconfirmed.req_no ?? null)
+
           unconfirmed.value = params.value
           if (params.reqNo !== undefined) {
             unconfirmed.req_no = params.reqNo
           }
-          unconfirmed.client_operation_id = getUUID()
-          unconfirmed.status = 'pending'
+          if (!sameUncertainIntent) {
+            unconfirmed.client_operation_id = getUUID()
+            unconfirmed.status = 'pending'
+          }
+          unconfirmed.payload_hash = nextHash
           unconfirmed.error = null
+          unconfirmed.failure_kind = null
+          unconfirmed.next_retry_at = null
           unconfirmed.updated_at = now
 
           queueStore.put(unconfirmed)
@@ -262,9 +308,12 @@ export async function saveCellDraftAndEnqueueOp(params: {
             field: params.field,
             value: params.value,
             req_no: params.reqNo ?? null,
+            payload_hash: nextHash,
             status: 'pending',
             retry_count: 0,
             error: null,
+            failure_kind: null,
+            next_retry_at: null,
             created_at: now,
             updated_at: now,
             last_attempt_at: null,
@@ -344,12 +393,16 @@ export async function getPendingOperations(
 }
 
 /**
- * Update status of pending operations (e.g. to 'syncing' or 'failed').
+ * Update status of pending operations (e.g. to 'pending', 'syncing', 'uncertain', or 'failed').
  */
 export async function updateOperationsStatus(
   ids: string[],
-  status: 'pending' | 'syncing' | 'failed',
-  errorMessage?: string
+  status: 'pending' | 'syncing' | 'uncertain' | 'failed',
+  errorMessage?: string,
+  meta?: {
+    failureKind?: SyncFailureKind | null
+    nextRetryAt?: number | null
+  }
 ): Promise<void> {
   if (ids.length === 0) return
   const db = await openDB()
@@ -370,8 +423,18 @@ export async function updateOperationsStatus(
           if (status === 'syncing') {
             item.retry_count = (item.retry_count || 0) + 1
           }
+          if (status === 'pending') {
+            item.failure_kind = null
+            item.next_retry_at = null
+          }
           if (errorMessage !== undefined) {
             item.error = errorMessage
+          }
+          if (meta?.failureKind !== undefined) {
+            item.failure_kind = meta.failureKind
+          }
+          if (meta?.nextRetryAt !== undefined) {
+            item.next_retry_at = meta.nextRetryAt
           }
           store.put(item)
         }
@@ -417,7 +480,11 @@ export async function recoverStuckSyncingOps(userId?: string): Promise<number> {
 
           const lastAttempt = op.last_attempt_at || op.updated_at || 0
           if (lastAttempt < cutoff) {
-            op.status = 'pending'
+            // Mark interrupted in-flight ops as 'uncertain' so recovery verifies server receipts
+            // before replaying mutations, preserving client_operation_id strictly.
+            op.status = 'uncertain'
+            op.failure_kind = 'uncertain'
+            op.next_retry_at = now
             op.updated_at = now
             store.put(op)
             recoveredCount++
@@ -689,7 +756,12 @@ export async function clearSyncedDraftIfClean(sheetKey: string): Promise<void> {
     queueReq.onsuccess = () => {
       const pending: PendingSyncOperation[] = queueReq.result || []
       const hasUnresolved = pending.some(
-        (p) => p.status === 'pending' || p.status === 'syncing' || p.status === 'conflict'
+        (p) =>
+          p.status === 'pending' ||
+          p.status === 'syncing' ||
+          p.status === 'uncertain' ||
+          p.status === 'failed' ||
+          p.status === 'conflict'
       )
       if (!hasUnresolved) {
         tx.objectStore(STORE_DRAFTS).delete(sheetKey)

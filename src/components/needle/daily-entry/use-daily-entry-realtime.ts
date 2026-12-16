@@ -88,9 +88,37 @@ export function useDailyEntryRealtime({
   const onReconnectRef = React.useRef(onReconnect)
   onReconnectRef.current = onReconnect
 
+  const [isOnline, setIsOnline] = React.useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  )
+  const wasOfflineRef = React.useRef<boolean>(false)
+  const activeChannelRef = React.useRef<ReturnType<ReturnType<typeof getSupabaseBrowserClient>['channel']> | null>(null)
+
+  // Track browser online/offline state to avoid futile WebSocket reconnect storms while offline
   React.useEffect(() => {
-    // Only run on client with valid parameters
-    if (!enabled || typeof window === 'undefined' || !floorId || !category || !date) {
+    if (typeof window === 'undefined') return
+    const syncOnline = () => {
+      const online = navigator.onLine !== false
+      if (!online) wasOfflineRef.current = true
+      setIsOnline(online)
+    }
+    const handleOffline = () => {
+      wasOfflineRef.current = true
+      setIsOnline(false)
+    }
+    const handleOnline = () => setIsOnline(true)
+    syncOnline()
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('online', handleOnline)
+    return () => {
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('online', handleOnline)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    // Only run on client when enabled, online, and with valid parameters
+    if (!enabled || !isOnline || typeof window === 'undefined' || !floorId || !category || !date) {
       setStatus('CLOSED')
       return
     }
@@ -105,12 +133,24 @@ export function useDailyEntryRealtime({
 
     const channelName = `daily-entry:${floorId}:${category}:${date}`
     let isSubscribed = true
+    let hasSubscribedOnce = false
     let wasDisconnected = false
 
     setStatus('CONNECTING')
 
+    // Clean up any lingering channel with the same topic (e.g., Strict Mode or rapid switch)
+    if (typeof supabase.getChannels === 'function') {
+      const fullTopic = `realtime:${channelName}`
+      for (const existing of supabase.getChannels()) {
+        if (existing.topic === fullTopic || existing.topic === channelName) {
+          supabase.removeChannel(existing).catch(() => {})
+        }
+      }
+    }
+
     // Create channel
     const channel = supabase.channel(channelName)
+    activeChannelRef.current = channel
 
     // 1. Transaction changes listener (RECEIVE, ISSUE / DVLD, TRANSFER, ADJUSTMENT)
     channel.on(
@@ -159,13 +199,15 @@ export function useDailyEntryRealtime({
 
     // Subscribe to channel
     channel.subscribe((subStatus) => {
-      if (!isSubscribed) return
+      if (!isSubscribed || activeChannelRef.current !== channel) return
 
       if (subStatus === 'SUBSCRIBED') {
         setStatus('SUBSCRIBED')
-        if (wasDisconnected) {
+        hasSubscribedOnce = true
+        if (wasDisconnected || wasOfflineRef.current) {
           wasDisconnected = false
-          // Connection recovered: perform lightweight reconciliation
+          wasOfflineRef.current = false
+          // Connection recovered after drop or offline transition: perform coalesced reconciliation
           onReconnectRef.current()
         }
       } else if (
@@ -174,17 +216,21 @@ export function useDailyEntryRealtime({
         subStatus === 'CLOSED'
       ) {
         setStatus(subStatus)
-        wasDisconnected = true
+        if (hasSubscribedOnce) {
+          wasDisconnected = true
+        }
       }
     })
 
-    // Clean cleanup on unmount or when date, floorId, or category changes
+    // Clean cleanup on unmount, offline transition, or when date, floorId, or category changes
     return () => {
       isSubscribed = false
-      channel.unsubscribe().catch(() => {})
-      supabase.removeChannel(channel).catch(() => {})
+      if (activeChannelRef.current === channel) {
+        activeChannelRef.current = null
+        supabase.removeChannel(channel).catch(() => {})
+      }
     }
-  }, [date, floorId, category, enabled])
+  }, [date, floorId, category, enabled, isOnline])
 
   return {
     status,

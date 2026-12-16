@@ -22,7 +22,9 @@ import { formatDhakaDateTimeLabel } from '@/lib/refresh/policies'
 import {
   buildDashboardCacheKey,
   buildDashboardScopeId,
+  getAnalyticsCacheEpoch,
   readDashboardCache,
+  setActiveAnalyticsCacheUser,
   writeDashboardCache,
 } from '@/lib/offline/phase3-cache-db'
 import type {
@@ -205,6 +207,8 @@ export function DashboardClient({
       requestSeqRef.current += 1
       const reqId = requestSeqRef.current
       latestReqByKeyRef.current.set(targetKey, reqId)
+      setActiveAnalyticsCacheUser(userId)
+      const requestEpoch = getAnalyticsCacheEpoch()
 
       inFlightSetRef.current.add(targetKey)
       setInFlightKeys((prev) => (prev.includes(targetKey) ? prev : [...prev, targetKey]))
@@ -217,7 +221,8 @@ export function DashboardClient({
         if (!res.success || !res.data) {
           if (
             latestViewKeyRef.current === targetKey &&
-            latestReqByKeyRef.current.get(targetKey) === reqId
+            latestReqByKeyRef.current.get(targetKey) === reqId &&
+            requestEpoch === getAnalyticsCacheEpoch()
           ) {
             setError(
               res.error || 'Failed to load dashboard data. Any existing cached data has been preserved.'
@@ -227,13 +232,17 @@ export function DashboardClient({
         }
 
         const fetchedAt = new Date().toISOString()
-        await writeDashboardCache({
+        const written = await writeDashboardCache({
           userId,
           scopeId,
           filters: targetFilters,
           data: res.data,
           fetchedAt,
+          expectedEpoch: requestEpoch,
         })
+        if (!written || requestEpoch !== getAnalyticsCacheEpoch()) {
+          return
+        }
 
         // Apply to visible state ONLY if user has not switched to another filter key
         if (

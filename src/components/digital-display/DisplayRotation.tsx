@@ -16,7 +16,9 @@ import {
   isOrganogramDailyRefreshDue,
 } from '@/lib/refresh/policies'
 import {
+  getAnalyticsCacheEpoch,
   readOrganogramCache,
+  setActiveAnalyticsCacheUser,
   writeOrganogramCache,
 } from '@/lib/offline/phase3-cache-db'
 import { DisplayLayout, getDisplayThemeTokens } from './DisplayLayout'
@@ -259,6 +261,8 @@ export function DisplayRotation({
     }
 
     organogramInFlightRef.current = true
+    setActiveAnalyticsCacheUser(userId)
+    const requestEpoch = getAnalyticsCacheEpoch()
     if (mountedRef.current) setIsOrganogramRefreshing(true)
 
     const controller = new AbortController()
@@ -306,14 +310,18 @@ export function DisplayRotation({
       const todayDhaka = getDhakaTodayStr()
       organogramBusinessDateRef.current = todayDhaka
 
-      await writeOrganogramCache({
+      const written = await writeOrganogramCache({
         userId,
         scope: 'display',
         permissionScope,
         businessDate: todayDhaka,
         generatedAt: nextOrganogram.generatedAt,
         payload: nextOrganogram,
+        expectedEpoch: requestEpoch,
       })
+      if (!written || requestEpoch !== getAnalyticsCacheEpoch()) {
+        return
+      }
 
       if (mountedRef.current) {
         setPayload((prev) => ({

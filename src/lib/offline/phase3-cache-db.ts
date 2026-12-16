@@ -13,6 +13,24 @@ export const DASHBOARD_CACHE_SCHEMA_VERSION = 1
 export const ORGANOGRAM_CACHE_SCHEMA_VERSION = 1
 export const MAX_DASHBOARD_CACHE_ENTRIES = 25
 
+let activeAnalyticsUserId: string | null = null
+let analyticsCacheEpoch = 0
+
+/**
+ * Tracks the currently active authenticated user for Phase 3/4 analytics caches
+ * and advances the cache epoch on account change to block late stale writes.
+ */
+export function setActiveAnalyticsCacheUser(userId: string | null): void {
+  if (activeAnalyticsUserId !== userId) {
+    activeAnalyticsUserId = userId
+    analyticsCacheEpoch += 1
+  }
+}
+
+export function getAnalyticsCacheEpoch(): number {
+  return analyticsCacheEpoch
+}
+
 export interface DashboardCacheEntry {
   cacheKey: string
   userId: string
@@ -224,14 +242,30 @@ export async function writeDashboardCache(
     filters: DashboardFilters
     data: DashboardData
     fetchedAt?: string
+    expectedEpoch?: number
   },
   customFactory?: IDBFactory | null
 ): Promise<DashboardCacheEntry | null> {
   if (!input.userId || !input.scopeId) return null
+  if (
+    input.expectedEpoch !== undefined &&
+    input.expectedEpoch !== analyticsCacheEpoch
+  ) {
+    return null
+  }
+  if (activeAnalyticsUserId !== null && activeAnalyticsUserId !== input.userId) {
+    return null
+  }
   const db = await openAnalyticsDb(customFactory)
   if (!db) return null
 
   try {
+    if (
+      (input.expectedEpoch !== undefined && input.expectedEpoch !== analyticsCacheEpoch) ||
+      (activeAnalyticsUserId !== null && activeAnalyticsUserId !== input.userId)
+    ) {
+      return null
+    }
     await purgeForeignUserEntriesInDb(db, input.userId)
 
     const nowMs = Date.now()
@@ -352,14 +386,30 @@ export async function writeOrganogramCache<
     payload: TPayload
     businessDate?: string
     fetchedAt?: string
+    expectedEpoch?: number
   },
   customFactory?: IDBFactory | null
 ): Promise<OrganogramCacheEntry<TPayload> | null> {
   if (!input.userId || !input.permissionScope) return null
+  if (
+    input.expectedEpoch !== undefined &&
+    input.expectedEpoch !== analyticsCacheEpoch
+  ) {
+    return null
+  }
+  if (activeAnalyticsUserId !== null && activeAnalyticsUserId !== input.userId) {
+    return null
+  }
   const db = await openAnalyticsDb(customFactory)
   if (!db) return null
 
   try {
+    if (
+      (input.expectedEpoch !== undefined && input.expectedEpoch !== analyticsCacheEpoch) ||
+      (activeAnalyticsUserId !== null && activeAnalyticsUserId !== input.userId)
+    ) {
+      return null
+    }
     await purgeForeignUserEntriesInDb(db, input.userId)
 
     const now = new Date()
@@ -393,6 +443,8 @@ export async function writeOrganogramCache<
 export async function clearAnalyticsCache(
   customFactory?: IDBFactory | null
 ): Promise<void> {
+  activeAnalyticsUserId = null
+  analyticsCacheEpoch += 1
   const db = await openAnalyticsDb(customFactory)
   if (!db) return
 

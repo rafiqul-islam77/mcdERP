@@ -24,6 +24,7 @@ import { logoutAction } from '@/app/actions/auth'
 import { AppLogo } from '@/components/common/AppLogo'
 import { clearAnalyticsCache } from '@/lib/offline/phase3-cache-db'
 import { clearHeartbeatMeta } from '@/lib/refresh/policies'
+import { removeAllBrowserRealtimeChannels } from '@/lib/supabase/client'
 
 interface NavChild {
   label: string
@@ -389,6 +390,7 @@ export function Sidebar({
             onSubmit={() => {
               clearHeartbeatMeta(user.id)
               void clearAnalyticsCache()
+              void removeAllBrowserRealtimeChannels()
             }}
           >
             <button
