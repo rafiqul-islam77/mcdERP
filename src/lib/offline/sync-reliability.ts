@@ -188,9 +188,26 @@ export function isOperationDueForAutoRetry(
   return false
 }
 
+const RUNTIME_INSTANCE_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+
+function getCurrentTabId(): string {
+  if (typeof window === 'undefined') return 'server'
+  try {
+    const existing = window.sessionStorage?.getItem('mcd_erp_tab_id')
+    if (existing) return existing
+    const next = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    window.sessionStorage?.setItem('mcd_erp_tab_id', next)
+    return next
+  } catch {
+    return RUNTIME_INSTANCE_ID
+  }
+}
+
 /**
  * Coordinates pending queue uploads across browser tabs using both Web Locks
  * and a stale-safe localStorage lease keyed by authenticated user + sheet scope.
+ * Reloaded tabs reclaim their own previous runtime lease immediately, and
+ * granted Web Locks reclaim stale storage leases left by crashed runtimes.
  */
 export async function runWithSyncScopeLock(
   scopeKey: string,
@@ -198,23 +215,47 @@ export async function runWithSyncScopeLock(
 ): Promise<boolean> {
   if (!scopeKey) return false
 
-  const tryWithStorageLease = async (): Promise<boolean> => {
+  const tryWithStorageLease = async (trustedExclusiveWebLock: boolean): Promise<boolean> => {
     const leaseKey = `${SYNC_LEASE_PREFIX}${scopeKey}`
     const ownerToken = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    const tabId = getCurrentTabId()
 
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
         const now = Date.now()
         const raw = window.localStorage.getItem(leaseKey)
         if (raw) {
-          const parsed = JSON.parse(raw) as { expiresAt?: number }
-          if (typeof parsed.expiresAt === 'number' && parsed.expiresAt > now) {
+          const parsed = JSON.parse(raw) as {
+            expiresAt?: number
+            tabId?: string
+            runtimeId?: string
+            locksSupported?: boolean
+          }
+          const isSameTabReloaded =
+            Boolean(parsed.tabId) &&
+            parsed.tabId === tabId &&
+            Boolean(parsed.runtimeId) &&
+            parsed.runtimeId !== RUNTIME_INSTANCE_ID
+          const webLockProvesDead =
+            Boolean(parsed.locksSupported) && trustedExclusiveWebLock
+          if (
+            !isSameTabReloaded &&
+            !webLockProvesDead &&
+            typeof parsed.expiresAt === 'number' &&
+            parsed.expiresAt > now
+          ) {
             return false
           }
         }
         window.localStorage.setItem(
           leaseKey,
-          JSON.stringify({ ownerToken, expiresAt: now + SYNC_LEASE_TTL_MS })
+          JSON.stringify({
+            ownerToken,
+            tabId,
+            runtimeId: RUNTIME_INSTANCE_ID,
+            locksSupported: trustedExclusiveWebLock,
+            expiresAt: now + SYNC_LEASE_TTL_MS,
+          })
         )
       } catch {
         // Proceed when localStorage is restricted
@@ -262,7 +303,7 @@ export async function runWithSyncScopeLock(
         { ifAvailable: true },
         async (lock) => {
           if (!lock) return
-          executed = await tryWithStorageLease()
+          executed = await tryWithStorageLease(true)
         }
       )
       return executed
@@ -271,7 +312,7 @@ export async function runWithSyncScopeLock(
     }
   }
 
-  return tryWithStorageLease()
+  return tryWithStorageLease(false)
 }
 
 export function broadcastDailyEntrySyncComplete(userId: string, sheetKey: string): void {

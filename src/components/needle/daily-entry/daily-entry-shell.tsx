@@ -345,7 +345,23 @@ export function DailyEntryShell({
       await runWithSyncScopeLock(currentSheetKey, async () => {
         if (isSyncingRef.current) return
         try {
-          const ops = await getPendingOperations(currentSheetKey)
+          let ops = await getPendingOperations(currentSheetKey)
+          // Since we hold the exclusive cross-tab scope lock and are not actively syncing
+          // in this runtime, any 'syncing' op is orphaned from a crashed/reloaded attempt
+          // and must transition to 'uncertain' for receipt verification before replay.
+          const orphanedSyncingIds = ops
+            .filter((o: PendingSyncOperation) => o.status === 'syncing')
+            .map((o: PendingSyncOperation) => o.id)
+          if (orphanedSyncingIds.length > 0) {
+            await updateOperationsStatus(
+              orphanedSyncingIds,
+              'uncertain',
+              'Recovering interrupted synchronization',
+              { failureKind: 'uncertain', nextRetryAt: Date.now() }
+            )
+            ops = await getPendingOperations(currentSheetKey)
+          }
+
           const nowMs = Date.now()
           const dueOps = ops.filter(
             (o: PendingSyncOperation) =>
@@ -674,9 +690,11 @@ export function DailyEntryShell({
 
   // Synchronize pending operations for other sheets (belonging strictly to current user)
   const isSyncingOtherSheetsRef = React.useRef(false)
-  const drainAllUserPendingOps = React.useCallback(async () => {
+  const drainAllUserPendingOps = React.useCallback(async (options?: { force?: boolean }) => {
     if (isSyncingOtherSheetsRef.current || !user?.profile?.id) return
     if (typeof navigator !== 'undefined' && !navigator.onLine) return
+
+    const force = Boolean(options?.force)
 
     try {
       isSyncingOtherSheetsRef.current = true
@@ -689,7 +707,7 @@ export function DailyEntryShell({
         if (
           op.status === 'pending' ||
           ((op.status === 'uncertain' || op.status === 'failed') &&
-            isOperationDueForAutoRetry(op, nowMs))
+            (force || isOperationDueForAutoRetry(op, nowMs)))
         ) {
           const list = otherSheetMap.get(op.sheet_key) || []
           list.push(op)
@@ -735,7 +753,8 @@ export function DailyEntryShell({
             (o) =>
               o.user_id === user.profile.id &&
               (o.status === 'pending' ||
-                (o.status === 'failed' && isOperationDueForAutoRetry(o, Date.now())))
+                (o.status === 'failed' &&
+                  (force || isOperationDueForAutoRetry(o, Date.now()))))
           )
           if (latestOps.length === 0) {
             await clearSyncedDraftIfClean(sKey)
@@ -975,25 +994,30 @@ export function DailyEntryShell({
               })
             }
 
-            const unconfirmed = pendingOps.filter(
-              (o: PendingSyncOperation) =>
-                o.status === 'pending' ||
-                o.status === 'syncing' ||
-                o.status === 'uncertain' ||
-                o.status === 'failed'
-            )
             const uncertainOps = pendingOps.filter(
               (o: PendingSyncOperation) => o.status === 'uncertain'
             )
+            const failedOps = pendingOps.filter(
+              (o: PendingSyncOperation) => o.status === 'failed'
+            )
+            const activePendingOps = pendingOps.filter(
+              (o: PendingSyncOperation) => o.status === 'pending' || o.status === 'syncing'
+            )
             const conflicts = pendingOps.filter((o: PendingSyncOperation) => o.status === 'conflict')
-            setPendingCount(unconfirmed.length)
+            setPendingCount(uncertainOps.length + failedOps.length + activePendingOps.length)
             setConflictCount(conflicts.length)
+            setConflictList(conflicts)
 
             if (conflicts.length > 0) {
               setSaveStatus('conflict')
+              setSaveError(conflicts[0]?.error || 'Stock conflict detected.')
             } else if (uncertainOps.length > 0) {
               setSaveStatus('uncertain')
-            } else if (unconfirmed.length > 0) {
+              setSaveError(uncertainOps[0]?.error || 'Awaiting server receipt confirmation')
+            } else if (failedOps.length > 0) {
+              setSaveStatus('error')
+              setSaveError(failedOps[0]?.error || 'Sync failed. Click Retry to synchronize.')
+            } else if (activePendingOps.length > 0) {
               setSaveStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'syncing')
             } else {
               setSaveStatus('idle')
@@ -1168,7 +1192,11 @@ export function DailyEntryShell({
                 (o) =>
                   o.needle_item_id === needleItemId &&
                   o.field === field &&
-                  (o.status === 'pending' || o.status === 'syncing' || o.status === 'failed')
+                  (o.status === 'pending' ||
+                    o.status === 'syncing' ||
+                    o.status === 'uncertain' ||
+                    o.status === 'failed' ||
+                    o.status === 'conflict')
               )
             )
           } catch {}
@@ -1665,23 +1693,32 @@ export function DailyEntryShell({
       const ops = await getPendingOperations(currentSheetKey)
       const retryable = ops.filter(
         (o: PendingSyncOperation) =>
-          o.status === 'failed' || o.status === 'uncertain' || o.status === 'pending'
+          o.status === 'failed' ||
+          o.status === 'uncertain' ||
+          o.status === 'pending' ||
+          o.status === 'syncing'
       )
       const conflicts = ops.filter((o: PendingSyncOperation) => o.status === 'conflict')
 
       if (retryable.length > 0) {
         setSaveStatus('syncing')
         await drainPendingQueue({ force: true })
+        await drainAllUserPendingOps({ force: true })
+        await refreshQueueCounts()
       } else if (conflicts.length > 0) {
         setConflictList(conflicts)
         setConflictModalOpen(true)
+      } else {
+        await drainAllUserPendingOps({ force: true })
+        await refreshQueueCounts()
       }
     } catch (err: unknown) {
+      await refreshQueueCounts()
       if (err instanceof Error) {
         toast(err.message || 'Retry failed', 'error')
       }
     }
-  }, [currentSheetKey, drainPendingQueue, toast])
+  }, [currentSheetKey, drainPendingQueue, drainAllUserPendingOps, refreshQueueCounts, toast])
 
   // Conflict Resolution Handlers
   const handleResolveConflictEdit = React.useCallback(
