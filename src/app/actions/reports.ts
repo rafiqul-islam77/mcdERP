@@ -11,6 +11,7 @@ import {
 } from '@/lib/reports/monthly-report-service'
 import { generatePresentBalanceWorkbook } from '@/lib/reports/excel-present-balance'
 import { generateDailyStockReportWorkbook } from '@/lib/reports/excel-stock-report'
+import { fetchClosingStockActivityDates } from '@/lib/reports/shared-analytics-data'
 import { generateMonthlyBalanceWorkbook } from '@/lib/reports/excel-monthly-report'
 import type { FloorProgressItem } from '@/components/reports/export-progress-modal'
 import type {
@@ -330,11 +331,19 @@ export async function exportClosingStockExcelAction(params: {
     return { success: false, error: stockDataRes.error || 'Failed to generate stock report' }
   }
 
+  const activityDates = await fetchClosingStockActivityDates({
+    cutoffDate: params.date,
+    newReports: stockDataRes.data.newReports,
+    runningReports: stockDataRes.data.runningReports,
+    idleReports: stockDataRes.data.idleReports,
+  })
+
   const buffer = await generateDailyStockReportWorkbook({
     date: params.date,
     newReports: stockDataRes.data.newReports,
     runningReports: stockDataRes.data.runningReports,
     idleReports: stockDataRes.data.idleReports,
+    activityDates,
   })
 
   let floorLabel = 'All Floors'

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getActiveApiActor } from '@/lib/auth'
 import { getDailyStockReportDataAction } from '@/app/actions/reports'
 import { generateDailyStockReportWorkbook } from '@/lib/reports/excel-stock-report'
+import { fetchClosingStockActivityDates } from '@/lib/reports/shared-analytics-data'
 import { canExportDailyCategory } from '@/lib/permissions/report-export'
 import { getDhakaTodayStr } from '@/lib/date/dhaka'
 import type { DailyEntryCategory } from '@/types'
@@ -113,11 +114,19 @@ export async function GET(request: NextRequest) {
     )
   }
 
+  const activityDates = await fetchClosingStockActivityDates({
+    cutoffDate: date,
+    newReports,
+    runningReports,
+    idleReports,
+  })
+
   const buffer = await generateDailyStockReportWorkbook({
     date,
     newReports,
     runningReports,
     idleReports,
+    activityDates,
   })
 
   let filename = `Closing Stock - ${date}.xlsx`
