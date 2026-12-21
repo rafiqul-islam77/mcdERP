@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getActiveApiActor } from '@/lib/auth'
 import { getDailyStockReportDataAction } from '@/app/actions/reports'
 import { generateDailyStockReportWorkbook } from '@/lib/reports/excel-stock-report'
+import { fetchClosingStockActivityDates } from '@/lib/reports/shared-analytics-data'
 import { getDhakaTodayStr } from '@/lib/date/dhaka'
 
 export async function GET(request: NextRequest) {
@@ -32,11 +33,19 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: stockDataRes.error || 'Failed to generate stock report' }, { status: 500 })
   }
 
+  const activityDates = await fetchClosingStockActivityDates({
+    cutoffDate: date,
+    newReports: stockDataRes.data.newReports,
+    runningReports: stockDataRes.data.runningReports,
+    idleReports: stockDataRes.data.idleReports,
+  })
+
   const buffer = await generateDailyStockReportWorkbook({
     date,
     newReports: stockDataRes.data.newReports,
     runningReports: stockDataRes.data.runningReports,
     idleReports: stockDataRes.data.idleReports,
+    activityDates,
   })
 
   let floorLabel = 'All Floors'

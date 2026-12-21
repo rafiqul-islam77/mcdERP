@@ -69,6 +69,11 @@ export interface RawTransactionRow {
   notes?: string | null
 }
 
+export interface ClosingStockActivityDateEntry {
+  lastReceiveDate: string | null
+  lastDeliveryDate: string | null
+}
+
 export function getCategoryTransactionTableName(category: DailyEntryCategory): string {
   switch (category) {
     case 'RUNNING':
@@ -659,4 +664,90 @@ export async function fetchDashboardAnalyticsWithFallback(params: {
     }))
 
   return { usedRpc: false, rows: [], rawTxs }
+}
+
+/**
+ * Batch-fetches the latest RECEIVE and ISSUE transaction dates (<= cutoffDate)
+ * separately per (floor_id, category, needle_item_id) using the existing paginated
+ * query system. Returns a Map keyed by `${floor_id}__${category}__${needle_item_id}`.
+ */
+export async function fetchClosingStockActivityDates(params: {
+  cutoffDate: string
+  newReports: { floorId: string }[]
+  runningReports: { floorId: string }[]
+  idleReports: { floorId: string }[]
+  admin?: AdminClient
+}): Promise<Map<string, ClosingStockActivityDateEntry>> {
+  const admin = params.admin ?? getAdminClient()
+  const result = new Map<string, ClosingStockActivityDateEntry>()
+
+  const categoryGroups: Array<{ category: DailyEntryCategory; floorIds: string[] }> = (
+    [
+      {
+        category: 'NEW' as DailyEntryCategory,
+        floorIds: Array.from(new Set(params.newReports.map((r) => r.floorId))),
+      },
+      {
+        category: 'RUNNING' as DailyEntryCategory,
+        floorIds: Array.from(new Set(params.runningReports.map((r) => r.floorId))),
+      },
+      {
+        category: 'IDLE' as DailyEntryCategory,
+        floorIds: Array.from(new Set(params.idleReports.map((r) => r.floorId))),
+      },
+    ]
+  ).filter((g) => g.floorIds.length > 0)
+
+  if (categoryGroups.length === 0) {
+    return result
+  }
+
+  const groupResults = await Promise.all(
+    categoryGroups.map(async ({ category, floorIds }) => {
+      const table = getCategoryTransactionTableName(category)
+      const rows = await fetchAllRowsPaginated<{
+        id: string
+        floor_id: string
+        needle_item_id: string
+        transaction_date: string
+        transaction_type: string
+      }>(() =>
+        admin
+          .from(table)
+          .select('id, floor_id, needle_item_id, transaction_date, transaction_type')
+          .in('floor_id', floorIds)
+          .in('transaction_type', ['RECEIVE', 'ISSUE'])
+          .lte('transaction_date', params.cutoffDate)
+          .order('id', { ascending: true })
+      )
+      return { category, rows }
+    })
+  )
+
+  for (const { category, rows } of groupResults) {
+    for (const row of rows) {
+      const txDate =
+        typeof row.transaction_date === 'string' ? row.transaction_date.slice(0, 10) : null
+      if (!txDate) continue
+
+      const key = `${row.floor_id}__${category}__${row.needle_item_id}`
+      let entry = result.get(key)
+      if (!entry) {
+        entry = { lastReceiveDate: null, lastDeliveryDate: null }
+        result.set(key, entry)
+      }
+
+      if (row.transaction_type === 'RECEIVE') {
+        if (!entry.lastReceiveDate || txDate > entry.lastReceiveDate) {
+          entry.lastReceiveDate = txDate
+        }
+      } else if (row.transaction_type === 'ISSUE') {
+        if (!entry.lastDeliveryDate || txDate > entry.lastDeliveryDate) {
+          entry.lastDeliveryDate = txDate
+        }
+      }
+    }
+  }
+
+  return result
 }

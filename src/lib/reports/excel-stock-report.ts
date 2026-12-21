@@ -1,4 +1,6 @@
 import ExcelJS from 'exceljs'
+import { getDhakaTodayStr } from '@/lib/date/dhaka'
+import type { ClosingStockActivityDateEntry } from '@/lib/reports/shared-analytics-data'
 import type { DailyReportData } from '@/types'
 
 const BORDER_THIN: Partial<ExcelJS.Borders> = {
@@ -25,12 +27,75 @@ export interface StockReportInput {
   newReports: DailyReportData[]
   runningReports: DailyReportData[]
   idleReports: DailyReportData[]
+  activityDates?: Map<string, ClosingStockActivityDateEntry>
+  todayDate?: string
+}
+
+/**
+ * Pure calendar-day difference between two YYYY-MM-DD strings (todayIso - targetIso).
+ * Uses UTC midnight of calendar date components to avoid timezone/DST drift.
+ * Returns null if targetIso is missing, invalid, or in the future relative to todayIso.
+ */
+export function calculateAgingDays(
+  todayIso: string,
+  lastDeliveryDate: string | null | undefined,
+  contextLabel?: string
+): number | null {
+  if (!lastDeliveryDate) return null
+  const tMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso.trim())
+  const dMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(lastDeliveryDate.trim())
+  if (!tMatch || !dMatch) return null
+
+  const todayUtc = Date.UTC(Number(tMatch[1]), Number(tMatch[2]) - 1, Number(tMatch[3]))
+  const targetUtc = Date.UTC(Number(dMatch[1]), Number(dMatch[2]) - 1, Number(dMatch[3]))
+  const diffDays = Math.round((todayUtc - targetUtc) / 86400000)
+
+  if (diffDays < 0) {
+    console.warn(
+      `[excel-stock-report] Future Last Delivery Date detected (${lastDeliveryDate} > ${todayIso})${contextLabel ? ` for ${contextLabel}` : ''}`
+    )
+    return null
+  }
+  return diffDays
+}
+
+function applyActivityCells(
+  row: ExcelJS.Row,
+  startCol: number,
+  entry: ClosingStockActivityDateEntry | undefined,
+  todayDate: string,
+  contextLabel: string
+) {
+  const lastReceiveDate = entry?.lastReceiveDate || null
+  const lastDeliveryDate = entry?.lastDeliveryDate || null
+  const agingDays = calculateAgingDays(todayDate, lastDeliveryDate, contextLabel)
+
+  const cLastRec = row.getCell(startCol)
+  cLastRec.value = lastReceiveDate || '—'
+  cLastRec.alignment = { horizontal: 'center' }
+
+  const cLastDel = row.getCell(startCol + 1)
+  cLastDel.value = lastDeliveryDate || '—'
+  cLastDel.alignment = { horizontal: 'center' }
+
+  const cAging = row.getCell(startCol + 2)
+  if (agingDays !== null) {
+    cAging.value = agingDays
+    cAging.numFmt = '#,##0'
+    cAging.alignment = { horizontal: 'center' }
+  } else {
+    cAging.value = '—'
+    cAging.alignment = { horizontal: 'center' }
+  }
 }
 
 /**
  * Generate a complete Daily Stock Report workbook matching STOCK REPORT 20-10-2026.xlsx
  */
 export async function generateDailyStockReportWorkbook(input: StockReportInput): Promise<Buffer> {
+  const todayDate = input.todayDate || getDhakaTodayStr()
+  const activityDates = input.activityDates
+
   const workbook = new ExcelJS.Workbook()
   workbook.creator = 'GMS MCD ERP'
   workbook.lastModifiedBy = 'GMS MCD ERP'
@@ -55,12 +120,15 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
     { header: 'UNIT PRICE (USD)', key: 'unit_price', width: 16 },
     { header: 'STOCK', key: 'stock', width: 12 },
     { header: 'STOCK VALUE(USD)', key: 'stock_val', width: 18 },
+    { header: 'LAST RECEIVE DATE', key: 'last_receive_date', width: 18 },
+    { header: 'LAST DELIVERY DATE', key: 'last_delivery_date', width: 18 },
+    { header: 'AGING (DAYS)', key: 'aging_days', width: 14 },
   ]
 
   // Style Header Row
   const hRow = wsSewing.getRow(1)
   hRow.height = 24
-  for (let c = 1; c <= 10; c++) {
+  for (let c = 1; c <= 13; c++) {
     const cell = hRow.getCell(c)
     cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } }
     cell.fill = HEADER_FILL
@@ -142,7 +210,15 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
         cVal.numFmt = '0.00'
         cVal.alignment = { horizontal: 'right' }
 
-        for (let col = 1; col <= 10; col++) {
+        applyActivityCells(
+          r,
+          11,
+          activityDates?.get(`${group.newRep.floorId}__NEW__${item.needle_item_id}`),
+          todayDate,
+          `${floorLabel} / NEW / ${item.item_code}`
+        )
+
+        for (let col = 1; col <= 13; col++) {
           r.getCell(col).border = BORDER_THIN
           r.getCell(col).font = { name: 'Calibri', size: 10 }
         }
@@ -162,7 +238,7 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
       totRow.getCell(10).numFmt = '0.00'
       totRow.getCell(10).alignment = { horizontal: 'right' }
 
-      for (let col = 1; col <= 10; col++) {
+      for (let col = 1; col <= 13; col++) {
         const cell = totRow.getCell(col)
         cell.fill = TOTAL_FILL
         cell.font = { name: 'Calibri', size: 10, bold: true }
@@ -212,7 +288,15 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
         cVal.numFmt = '0.00'
         cVal.alignment = { horizontal: 'right' }
 
-        for (let col = 1; col <= 10; col++) {
+        applyActivityCells(
+          r,
+          11,
+          activityDates?.get(`${group.runningRep.floorId}__RUNNING__${item.needle_item_id}`),
+          todayDate,
+          `${floorLabel} / RUNNING / ${item.item_code}`
+        )
+
+        for (let col = 1; col <= 13; col++) {
           r.getCell(col).border = BORDER_THIN
           r.getCell(col).font = { name: 'Calibri', size: 10 }
         }
@@ -232,7 +316,7 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
       totRow.getCell(10).numFmt = '0.00'
       totRow.getCell(10).alignment = { horizontal: 'right' }
 
-      for (let col = 1; col <= 10; col++) {
+      for (let col = 1; col <= 13; col++) {
         const cell = totRow.getCell(col)
         cell.fill = TOTAL_FILL
         cell.font = { name: 'Calibri', size: 10, bold: true }
@@ -256,7 +340,7 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
   grandRow.getCell(10).numFmt = '0.00'
   grandRow.getCell(10).alignment = { horizontal: 'right' }
 
-  for (let col = 1; col <= 10; col++) {
+  for (let col = 1; col <= 13; col++) {
     const cell = grandRow.getCell(col)
     cell.fill = TOTAL_FILL
     cell.font = { name: 'Calibri', size: 11, bold: true }
@@ -277,12 +361,15 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
     { header: 'SIZE/DIA', key: 'size', width: 12 },
     { header: 'BRAND', key: 'brand', width: 14 },
     { header: 'TOTAL STOCK', key: 'stock', width: 16 },
+    { header: 'LAST RECEIVE DATE', key: 'last_receive_date', width: 18 },
+    { header: 'LAST DELIVERY DATE', key: 'last_delivery_date', width: 18 },
+    { header: 'AGING (DAYS)', key: 'aging_days', width: 14 },
   ]
 
   // Style Header Row
   const iHRow = wsIdle.getRow(1)
   iHRow.height = 24
-  for (let c = 1; c <= 6; c++) {
+  for (let c = 1; c <= 9; c++) {
     const cell = iHRow.getCell(c)
     cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } }
     cell.fill = HEADER_FILL
@@ -319,7 +406,15 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
       cStock.numFmt = '#,##0'
       cStock.alignment = { horizontal: 'right' }
 
-      for (let col = 1; col <= 6; col++) {
+      applyActivityCells(
+        r,
+        7,
+        activityDates?.get(`${rep.floorId}__IDLE__${item.needle_item_id}`),
+        todayDate,
+        `${floorLabel} / IDLE / ${item.item_code}`
+      )
+
+      for (let col = 1; col <= 9; col++) {
         r.getCell(col).border = BORDER_THIN
         r.getCell(col).font = { name: 'Calibri', size: 10 }
       }
@@ -335,7 +430,7 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
     fTotRow.getCell(6).numFmt = '#,##0'
     fTotRow.getCell(6).alignment = { horizontal: 'right' }
 
-    for (let col = 1; col <= 6; col++) {
+    for (let col = 1; col <= 9; col++) {
       const cell = fTotRow.getCell(col)
       cell.fill = TOTAL_FILL
       cell.font = { name: 'Calibri', size: 10, bold: true }
@@ -355,7 +450,7 @@ export async function generateDailyStockReportWorkbook(input: StockReportInput):
     idleGrandRow.getCell(6).numFmt = '#,##0'
     idleGrandRow.getCell(6).alignment = { horizontal: 'right' }
 
-    for (let col = 1; col <= 6; col++) {
+    for (let col = 1; col <= 9; col++) {
       const cell = idleGrandRow.getCell(col)
       cell.fill = TOTAL_FILL
       cell.font = { name: 'Calibri', size: 11, bold: true }
