@@ -48,6 +48,7 @@ export async function updateProfileAction(formData: FormData): Promise<ActionRes
   })
 
   revalidatePath('/profile')
+  revalidatePath('/', 'layout')
   return { success: true }
 }
 

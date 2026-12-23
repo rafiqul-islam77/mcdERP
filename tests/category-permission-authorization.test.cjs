@@ -44,6 +44,8 @@ function setupTestEnvironment({ userPerms = [], isSiteAdmin = false } = {}) {
 
   const dailyEntryActions = moduleFrom('src/app/actions/daily-entry.ts', {
     '@/lib/supabase/admin': { getAdminClient: () => mockAdmin },
+    '@/lib/supabase/pagination': moduleFrom('src/lib/supabase/pagination.ts'),
+    '@/lib/date/dhaka': moduleFrom('src/lib/date/dhaka.ts'),
     '@/lib/auth': {
       requireActiveAccount: async () => ({
         id: 'user-1',
@@ -76,8 +78,17 @@ function setupTestEnvironment({ userPerms = [], isSiteAdmin = false } = {}) {
       getDailyReportData: async () => ({ success: true, data: {} }),
       getBatchDailyReportData: async () => ({ success: true, data: [] }),
     },
+    '@/lib/permissions/report-export': moduleFrom('src/lib/permissions/report-export.ts'),
+    '@/lib/reports/monthly-report-service': {
+      getMonthlyReportData: async () => ({ success: true, data: {} }),
+      getBatchMonthlyReportData: async () => ({ success: true, data: [] }),
+    },
+    '@/lib/reports/shared-analytics-data': {
+      fetchClosingStockActivityDates: async () => new Map(),
+    },
     '@/lib/reports/excel-present-balance': { generatePresentBalanceWorkbook: async () => Buffer.from('') },
     '@/lib/reports/excel-stock-report': { generateDailyStockReportWorkbook: async () => Buffer.from('') },
+    '@/lib/reports/excel-monthly-report': { generateMonthlyBalanceWorkbook: async () => Buffer.from('') },
   })
 
   return { dailyEntryActions, reportActions }

@@ -1,37 +1,32 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission, hasPermission } from '@/lib/permissions'
+import { requireActorPermission, actorHasPermission } from '@/lib/permissions'
 import { getAuthorizedContextAction } from '@/app/actions/daily-entry'
 import { RegularReportClient } from '@/components/reports/regular-report-client'
 import type { DailyEntryCategory, Floor } from '@/types'
 
 export default async function ReportStudioRegularPage() {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'report_studio.regular.view')
+  await requireActorPermission(user, 'report_studio.regular.view')
 
-  const contextRes = await getAuthorizedContextAction()
+  const contextRes = await getAuthorizedContextAction(user, { includeAllActiveFloors: false })
   const floors: Floor[] = contextRes.success && contextRes.data ? contextRes.data.floors : []
 
-  // Check category-specific view permissions
-  const canRunning =
-    user.isSiteAdmin ||
-    (await hasPermission(user.profile.id, 'needle.daily_report.view')) ||
-    (await hasPermission(user.profile.id, 'needle.monthly_report.view')) ||
-    (await hasPermission(user.profile.id, 'daily_report.view')) ||
-    (await hasPermission(user.profile.id, 'monthly_report.view'))
+  // Check category-specific view permissions using already-resolved actor context
+  const [canDaily, canMonthly, canNeedleDaily, canNeedleMonthly, canBrokenDaily, canBrokenMonthly, canIdleDaily, canIdleMonthly] =
+    await Promise.all([
+      actorHasPermission(user, 'daily_report.view'),
+      actorHasPermission(user, 'monthly_report.view'),
+      actorHasPermission(user, 'needle.daily_report.view'),
+      actorHasPermission(user, 'needle.monthly_report.view'),
+      actorHasPermission(user, 'broken.daily_report.view'),
+      actorHasPermission(user, 'broken.monthly_report.view'),
+      actorHasPermission(user, 'idle.daily_report.view'),
+      actorHasPermission(user, 'idle.monthly_report.view'),
+    ])
 
-  const canNew =
-    user.isSiteAdmin ||
-    (await hasPermission(user.profile.id, 'broken.daily_report.view')) ||
-    (await hasPermission(user.profile.id, 'broken.monthly_report.view')) ||
-    (await hasPermission(user.profile.id, 'daily_report.view')) ||
-    (await hasPermission(user.profile.id, 'monthly_report.view'))
-
-  const canIdle =
-    user.isSiteAdmin ||
-    (await hasPermission(user.profile.id, 'idle.daily_report.view')) ||
-    (await hasPermission(user.profile.id, 'idle.monthly_report.view')) ||
-    (await hasPermission(user.profile.id, 'daily_report.view')) ||
-    (await hasPermission(user.profile.id, 'monthly_report.view'))
+  const canRunning = user.isSiteAdmin || canNeedleDaily || canNeedleMonthly || canDaily || canMonthly
+  const canNew = user.isSiteAdmin || canBrokenDaily || canBrokenMonthly || canDaily || canMonthly
+  const canIdle = user.isSiteAdmin || canIdleDaily || canIdleMonthly || canDaily || canMonthly
 
   const allowedCategories: DailyEntryCategory[] = [
     ...(canRunning ? ['RUNNING' as const] : []),

@@ -114,32 +114,95 @@ function isUserAuthorizedForFloor(actor: any, floorId: string): boolean {
   return assignedIds.includes(floorId)
 }
 
+async function actorHasPerm(actor: any, key: string): Promise<boolean> {
+  if (actor?.isSiteAdmin) return true
+  if (Array.isArray(actor?.permissions)) {
+    return actor.permissions.includes(key)
+  }
+  return await hasPermission(actor.profile.id, key)
+}
+
 /**
  * Check if the user has permission to access a specific Daily Entry category.
  */
-async function canAccessCategory(actorId: string, isSiteAdmin: boolean, category: DailyEntryCategory): Promise<boolean> {
-  if (isSiteAdmin) return true
+async function canAccessCategory(
+  actorIdOrActor: any,
+  isSiteAdminOrCategory: any,
+  maybeCategory?: DailyEntryCategory
+): Promise<boolean> {
+  if (maybeCategory !== undefined) {
+    const actorId = actorIdOrActor as string
+    const isSiteAdmin = Boolean(isSiteAdminOrCategory)
+    if (isSiteAdmin) return true
+    switch (maybeCategory) {
+      case 'RUNNING':
+        return await hasPermission(actorId, 'needle.daily_entry.view')
+      case 'NEW':
+        return await hasPermission(actorId, 'broken.daily_entry.view')
+      case 'IDLE':
+        return await hasPermission(actorId, 'idle.daily_entry.view')
+    }
+  }
+  const actor = actorIdOrActor
+  const category = isSiteAdminOrCategory as DailyEntryCategory
   switch (category) {
     case 'RUNNING':
-      return await hasPermission(actorId, 'needle.daily_entry.view')
+      return await actorHasPerm(actor, 'needle.daily_entry.view')
     case 'NEW':
-      return await hasPermission(actorId, 'broken.daily_entry.view')
+      return await actorHasPerm(actor, 'broken.daily_entry.view')
     case 'IDLE':
-      return await hasPermission(actorId, 'idle.daily_entry.view')
+      return await actorHasPerm(actor, 'idle.daily_entry.view')
   }
 }
 
 /**
  * Get authorized floors and categories for the current logged-in user.
+ * Accepts an already-verified actor to avoid duplicate auth/profile/permission roundtrips
+ * inside nested Server Actions and API route handlers.
  */
-export async function getAuthorizedContextAction(): Promise<
+export async function getAuthorizedContextAction(
+  existingActor?: any,
+  options?: { includeAllActiveFloors?: boolean }
+): Promise<
   ActionResult<{
     floors: Floor[]
     allowedCategories: DailyEntryCategory[]
     allActiveFloors: Floor[] // For transfer destination
   }>
 > {
-  const actor = await requireActiveAccount()
+  const actor = existingActor ?? (await requireActiveAccount())
+  const includeAllActiveFloors = options?.includeAllActiveFloors !== false
+
+  // Fast path: callers that do not need the facility-wide active floor list
+  // can reuse the already-loaded active assigned_floors for non-Site-Admin users.
+  if (
+    !includeAllActiveFloors &&
+    !actor.isSiteAdmin &&
+    Array.isArray(actor.profile?.assigned_floors)
+  ) {
+    const authorizedFloors = (actor.profile.assigned_floors as Floor[]).filter(
+      (f) => f && f.active !== false
+    )
+    const allowedCategories: DailyEntryCategory[] = []
+    if (await canAccessCategory(actor, 'RUNNING')) {
+      allowedCategories.push('RUNNING')
+    }
+    if (await canAccessCategory(actor, 'NEW')) {
+      allowedCategories.push('NEW')
+    }
+    if (await canAccessCategory(actor, 'IDLE')) {
+      allowedCategories.push('IDLE')
+    }
+    return {
+      success: true,
+      data: {
+        floors: authorizedFloors,
+        allowedCategories,
+        allActiveFloors: authorizedFloors,
+      },
+    }
+  }
+
   const admin = getAdminClient()
 
   const { data: rawFloors, error: floorError } = await admin
@@ -161,13 +224,13 @@ export async function getAuthorizedContextAction(): Promise<
 
   // Determine allowed categories
   const allowedCategories: DailyEntryCategory[] = []
-  if (await canAccessCategory(actor.profile.id, actor.isSiteAdmin, 'RUNNING')) {
+  if (await canAccessCategory(actor, 'RUNNING')) {
     allowedCategories.push('RUNNING')
   }
-  if (await canAccessCategory(actor.profile.id, actor.isSiteAdmin, 'NEW')) {
+  if (await canAccessCategory(actor, 'NEW')) {
     allowedCategories.push('NEW')
   }
-  if (await canAccessCategory(actor.profile.id, actor.isSiteAdmin, 'IDLE')) {
+  if (await canAccessCategory(actor, 'IDLE')) {
     allowedCategories.push('IDLE')
   }
 
@@ -216,11 +279,11 @@ export async function getAuthorizedNeedleMasterCacheAction(): Promise<
 
   // 3. Determine allowed categories
   const allowedCategories: DailyEntryCategory[] = []
-  const hasRunning = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, 'RUNNING')
+  const hasRunning = await canAccessCategory(actor, 'RUNNING')
   if (hasRunning) allowedCategories.push('RUNNING')
-  const hasNew = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, 'NEW')
+  const hasNew = await canAccessCategory(actor, 'NEW')
   if (hasNew) allowedCategories.push('NEW')
-  const hasIdle = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, 'IDLE')
+  const hasIdle = await canAccessCategory(actor, 'IDLE')
   if (hasIdle) allowedCategories.push('IDLE')
 
   if (authorizedFloorIds.length === 0 || allowedCategories.length === 0) {
@@ -332,6 +395,7 @@ export async function getDailyEntrySheetAction(params: {
   date: string
   floorId: string
   category: DailyEntryCategory
+  actor?: any
 }): Promise<
   ActionResult<{
     rows: DailyEntryRowItem[]
@@ -341,7 +405,7 @@ export async function getDailyEntrySheetAction(params: {
     dbReady: boolean
   }>
 > {
-  const actor = await requireActiveAccount()
+  const actor = params.actor ?? (await requireActiveAccount())
 
   // 1. Enforce Floor Authorization
   if (!isUserAuthorizedForFloor(actor, params.floorId)) {
@@ -349,7 +413,7 @@ export async function getDailyEntrySheetAction(params: {
   }
 
   // 2. Enforce Category Authorization
-  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  const hasCat = await canAccessCategory(actor, params.category)
   if (!hasCat) {
     return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
   }
@@ -656,7 +720,7 @@ export async function saveDailyEntryCellAction(params: {
   if (!isUserAuthorizedForFloor(actor, params.floorId)) {
     return { success: false, error: 'Unauthorized: You do not have access to this floor.' }
   }
-  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  const hasCat = await canAccessCategory(actor, params.category)
   if (!hasCat) {
     return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
   }
@@ -741,6 +805,7 @@ export async function saveDailyEntryCellAction(params: {
         date: params.date,
         floorId: params.floorId,
         category: params.category,
+        actor,
       })
       if (!updatedSheetRes.success || !updatedSheetRes.data) {
         return {
@@ -1136,7 +1201,7 @@ export async function transferFloorStockAction(params: {
   if (!isUserAuthorizedForFloor(actor, params.fromFloorId)) {
     return { success: false, error: 'Unauthorized: You do not have permission for the source floor.' }
   }
-  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  const hasCat = await canAccessCategory(actor, params.category)
   if (!hasCat) {
     return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
   }
@@ -1248,7 +1313,7 @@ export async function updateSheetRequisitionNoAction(params: {
   if (!isUserAuthorizedForFloor(actor, params.floorId)) {
     return { success: false, error: 'Unauthorized: You do not have access to this floor.' }
   }
-  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  const hasCat = await canAccessCategory(actor, params.category)
   if (!hasCat) {
     return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
   }
@@ -1337,7 +1402,7 @@ export async function updateRowRequisitionNoAction(params: {
   if (!isUserAuthorizedForFloor(actor, params.floorId)) {
     return { success: false, error: 'Unauthorized: You do not have access to this floor.' }
   }
-  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  const hasCat = await canAccessCategory(actor, params.category)
   if (!hasCat) {
     return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
   }
@@ -1462,7 +1527,7 @@ export async function checkDailyEntryOperationStatusAction(params: {
   if (!isUserAuthorizedForFloor(actor, params.floorId)) {
     return { success: false, error: 'Unauthorized: You do not have access to this floor.' }
   }
-  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  const hasCat = await canAccessCategory(actor, params.category)
   if (!hasCat) {
     return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
   }
@@ -1557,7 +1622,7 @@ export async function batchSyncDailyEntryAction(params: {
   if (!isUserAuthorizedForFloor(actor, params.floorId)) {
     return { success: false, error: 'Unauthorized: You do not have access to this floor.' }
   }
-  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  const hasCat = await canAccessCategory(actor, params.category)
   if (!hasCat) {
     return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
   }
@@ -1567,6 +1632,7 @@ export async function batchSyncDailyEntryAction(params: {
       date: params.date,
       floorId: params.floorId,
       category: params.category,
+      actor,
     })
     return {
       success: true,
@@ -2012,6 +2078,7 @@ export async function batchSyncDailyEntryAction(params: {
       date: params.date,
       floorId: params.floorId,
       category: params.category,
+      actor,
     })
 
     if (!updatedSheetRes.success || !updatedSheetRes.data) {
@@ -2124,9 +2191,9 @@ export async function getOfflineStockHistorySyncAction(params?: {
 
   // 3. Allowed categories
   const allowedCategories: DailyEntryCategory[] = []
-  if (await canAccessCategory(actor.profile.id, actor.isSiteAdmin, 'RUNNING')) allowedCategories.push('RUNNING')
-  if (await canAccessCategory(actor.profile.id, actor.isSiteAdmin, 'NEW')) allowedCategories.push('NEW')
-  if (await canAccessCategory(actor.profile.id, actor.isSiteAdmin, 'IDLE')) allowedCategories.push('IDLE')
+  if (await canAccessCategory(actor, 'RUNNING')) allowedCategories.push('RUNNING')
+  if (await canAccessCategory(actor, 'NEW')) allowedCategories.push('NEW')
+  if (await canAccessCategory(actor, 'IDLE')) allowedCategories.push('IDLE')
 
   let targetCategories = allowedCategories
   if (params?.categories && params.categories.length > 0) {

@@ -1,7 +1,11 @@
 import { cache } from 'react'
+import type { User } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { getAdminClient } from '@/lib/supabase/admin'
-import { getUserPermissions, isSiteAdmin as checkIsSiteAdmin } from '@/lib/permissions'
+import {
+  resolvePermissionsFromProfileData,
+  isSiteAdmin as checkIsSiteAdmin,
+} from '@/lib/permissions'
 import { redirect } from 'next/navigation'
 import type { CurrentUser, ProfileWithRelations } from '@/types'
 
@@ -17,10 +21,13 @@ export const getCurrentUser = cache(async () => {
 
 /**
  * Returns full profile record joined with designations, roles, floors.
+ * Accepts an already-verified Supabase `User` from the same trusted server operation
+ * to avoid duplicate `auth/v1/user` calls in contexts where React cache() is inactive
+ * (such as Next.js Server Actions).
  * Request-scoped deduplication via React cache().
  */
-export const getCurrentProfile = cache(async (): Promise<ProfileWithRelations | null> => {
-  const user = await getCurrentUser()
+export const getCurrentProfile = cache(async (existingUser?: User | null): Promise<ProfileWithRelations | null> => {
+  const user = existingUser !== undefined ? existingUser : await getCurrentUser()
   if (!user) return null
 
   const supabase = await createClient()
@@ -47,8 +54,9 @@ export const getCurrentProfile = cache(async (): Promise<ProfileWithRelations | 
   if (floorIds.length > 0) {
     const { data: assignedFloors } = await supabase
       .from('floors')
-      .select('id, name, code')
+      .select('id, code, name, description, active, sort_order')
       .in('id', floorIds)
+      .eq('active', true)
       .order('sort_order', { ascending: true })
 
     p.assigned_floors = assignedFloors || []
@@ -67,13 +75,20 @@ export const getCurrentUserFull = cache(async (): Promise<CurrentUser | null> =>
   const user = await getCurrentUser()
   if (!user) return null
 
-  const profile = await getCurrentProfile()
+  const profile = await getCurrentProfile(user)
   if (!profile) return null
 
-  const permissions = await getUserPermissions(profile.id)
-  const isSiteAdmin = profile.roles
-    ? Boolean(profile.roles.active !== false && profile.roles.is_system && profile.roles.name === 'Site Admin')
-    : await checkIsSiteAdmin(profile.id)
+  // Resolve permissions directly from the already-loaded profile+role relation
+  // instead of re-querying `profiles` inside getUserPermissions(profile.id).
+  const isActiveAccount = !profile.deleted_at && profile.account_state === 'active'
+  const permissions = await resolvePermissionsFromProfileData(profile)
+  const isSiteAdmin =
+    isActiveAccount &&
+    (profile.roles
+      ? Boolean(profile.roles.active !== false && profile.roles.is_system && profile.roles.name === 'Site Admin')
+      : profile.role_id
+        ? await checkIsSiteAdmin(profile.id)
+        : false)
 
   return {
     id: user.id,
@@ -126,14 +141,14 @@ export const requireActiveAccount = cache(async (): Promise<CurrentUser> => {
  * Non-redirecting active user resolver for API route handlers.
  * Returns null if unauthenticated, soft-deleted, or not in active state.
  */
-export async function getActiveApiActor(): Promise<CurrentUser | null> {
+export const getActiveApiActor = cache(async (): Promise<CurrentUser | null> => {
   const current = await getCurrentUserFull()
   if (!current) return null
   if (current.profile.deleted_at) return null
   if (current.profile.account_state !== 'active') return null
   if (current.profile.roles && current.profile.roles.active === false) return null
   return current
-}
+})
 
 /**
  * Resolves an Employee ID to their associated Auth email server-side.

@@ -100,6 +100,22 @@ export function RegularReportClient({
   const [mrFloorSearch, setMrFloorSearch] = useState<string>('')
 
   // ---------------------------------------------------------------------------
+  // Card 4 State: Data Entry
+  // ---------------------------------------------------------------------------
+  const [deDate, setDeDate] = useState<string>(todayStr)
+  const [deSelectedFloorIds, setDeSelectedFloorIds] = useState<string[]>([])
+  const [deFloorDropdownOpen, setDeFloorDropdownOpen] = useState<boolean>(false)
+  const [deFloorSearch, setDeFloorSearch] = useState<string>('')
+
+  // ---------------------------------------------------------------------------
+  // Card 5 State: Type Wise Report
+  // ---------------------------------------------------------------------------
+  const [twDate, setTwDate] = useState<string>(todayStr)
+  const [twSelectedFloorIds, setTwSelectedFloorIds] = useState<string[]>([])
+  const [twFloorDropdownOpen, setTwFloorDropdownOpen] = useState<boolean>(false)
+  const [twFloorSearch, setTwFloorSearch] = useState<string>('')
+
+  // ---------------------------------------------------------------------------
   // Shared Export State & Progress Modal
   // ---------------------------------------------------------------------------
   const [isExporting, setIsExporting] = useState<boolean>(false)
@@ -131,6 +147,8 @@ export function RegularReportClient({
   const dsDropdownRef = useRef<HTMLDivElement>(null)
   const csDropdownRef = useRef<HTMLDivElement>(null)
   const mrDropdownRef = useRef<HTMLDivElement>(null)
+  const deDropdownRef = useRef<HTMLDivElement>(null)
+  const twDropdownRef = useRef<HTMLDivElement>(null)
 
   // Close floor dropdowns when clicking outside
   useEffect(() => {
@@ -143,6 +161,12 @@ export function RegularReportClient({
       }
       if (mrDropdownRef.current && !mrDropdownRef.current.contains(event.target as Node)) {
         setMrFloorDropdownOpen(false)
+      }
+      if (deDropdownRef.current && !deDropdownRef.current.contains(event.target as Node)) {
+        setDeFloorDropdownOpen(false)
+      }
+      if (twDropdownRef.current && !twDropdownRef.current.contains(event.target as Node)) {
+        setTwFloorDropdownOpen(false)
       }
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -165,6 +189,16 @@ export function RegularReportClient({
   const filteredMrFloors = initialFloors.filter((f) => {
     const display = formatFloorDisplayName(f.name, f.floor_locations?.name).toLowerCase()
     return display.includes(mrFloorSearch.toLowerCase())
+  })
+
+  const filteredDeFloors = initialFloors.filter((f) => {
+    const display = formatFloorDisplayName(f.name, f.floor_locations?.name).toLowerCase()
+    return display.includes(deFloorSearch.toLowerCase())
+  })
+
+  const filteredTwFloors = initialFloors.filter((f) => {
+    const display = formatFloorDisplayName(f.name, f.floor_locations?.name).toLowerCase()
+    return display.includes(twFloorSearch.toLowerCase())
   })
 
   // ---------------------------------------------------------------------------
@@ -796,6 +830,212 @@ export function RegularReportClient({
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // EXPORT: Data Entry Excel
+  // ---------------------------------------------------------------------------
+  const handleExportDataEntryExcel = async () => {
+    if (isExporting) return
+    setExportError(null)
+
+    if (deSelectedFloorIds.length === 0) {
+      setExportError('Please select at least one Floor for Data Entry export.')
+      return
+    }
+
+    const isAll = deSelectedFloorIds.length === initialFloors.length
+    const floorLabel = isAll
+      ? 'All Floors'
+      : `${deSelectedFloorIds.length} Floor${deSelectedFloorIds.length > 1 ? 's' : ''}`
+    const filename = `Data Entry - ${deDate}.xlsx`
+
+    setIsExporting(true)
+    setProgressModalState({
+      isOpen: true,
+      exportType: 'present_excel',
+      exportName: 'Data Entry Excel',
+      date: deDate,
+      floorLabel,
+      isAllFloors: isAll,
+      status: 'running',
+      statusMessage: 'Preparing Data Entry report...',
+      currentStep: 1,
+      totalSteps: 4,
+      progressPercent: 10,
+      itemsLabel: floorLabel,
+      floorItems: [],
+      downloadFilename: filename,
+    })
+
+    try {
+      setProgressModalState((prev) => ({
+        ...prev,
+        statusMessage: 'Generating Data Entry Excel workbook...',
+        progressPercent: 50,
+        currentStep: 2,
+      }))
+
+      const floorIdsQuery = isAll ? 'all' : deSelectedFloorIds.join(',')
+      const url = `/api/reports/regular-data-entry-excel?date=${encodeURIComponent(
+        deDate
+      )}&floorIds=${encodeURIComponent(floorIdsQuery)}`
+
+      const res = await fetch(url)
+      if (!res.ok) {
+        let errText = 'Failed to generate Data Entry Excel'
+        try {
+          const errJson = await res.json()
+          if (errJson.error) errText = errJson.error
+        } catch {}
+        throw new Error(errText)
+      }
+
+      setProgressModalState((prev) => ({
+        ...prev,
+        statusMessage: 'Finalizing file...',
+        progressPercent: 95,
+        currentStep: 3,
+      }))
+
+      const blob = await res.blob()
+      const objectUrl = URL.createObjectURL(blob)
+
+      lastExportRef.current = {
+        blob,
+        filename,
+        url: objectUrl,
+      }
+
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+
+      setProgressModalState((prev) => ({
+        ...prev,
+        status: 'completed',
+        statusMessage: 'Generation Complete ✓',
+        progressPercent: 100,
+        downloadUrl: objectUrl,
+      }))
+    } catch (err: any) {
+      const msg = err.message || 'Export failed. Please try again.'
+      setExportError(msg)
+      setProgressModalState((prev) => ({
+        ...prev,
+        status: 'failed',
+        statusMessage: 'Export Failed',
+        errorMessage: msg,
+      }))
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // EXPORT: Type Wise Report Excel
+  // ---------------------------------------------------------------------------
+  const handleExportTypeWiseExcel = async () => {
+    if (isExporting) return
+    setExportError(null)
+
+    if (twSelectedFloorIds.length === 0) {
+      setExportError('Please select at least one Floor for Type Wise Report export.')
+      return
+    }
+
+    const isAll = twSelectedFloorIds.length === initialFloors.length
+    const floorLabel = isAll
+      ? 'All Floors'
+      : `${twSelectedFloorIds.length} Floor${twSelectedFloorIds.length > 1 ? 's' : ''}`
+    const filename = `Type Wise Report - ${twDate}.xlsx`
+
+    setIsExporting(true)
+    setProgressModalState({
+      isOpen: true,
+      exportType: 'present_excel',
+      exportName: 'Type Wise Report Excel',
+      date: twDate,
+      floorLabel,
+      isAllFloors: isAll,
+      status: 'running',
+      statusMessage: 'Preparing Type Wise Report...',
+      currentStep: 1,
+      totalSteps: 4,
+      progressPercent: 10,
+      itemsLabel: floorLabel,
+      floorItems: [],
+      downloadFilename: filename,
+    })
+
+    try {
+      setProgressModalState((prev) => ({
+        ...prev,
+        statusMessage: 'Generating Type Wise Report Excel workbook...',
+        progressPercent: 50,
+        currentStep: 2,
+      }))
+
+      const floorIdsQuery = isAll ? 'all' : twSelectedFloorIds.join(',')
+      const url = `/api/reports/regular-type-wise-excel?date=${encodeURIComponent(
+        twDate
+      )}&floorIds=${encodeURIComponent(floorIdsQuery)}`
+
+      const res = await fetch(url)
+      if (!res.ok) {
+        let errText = 'Failed to generate Type Wise Report Excel'
+        try {
+          const errJson = await res.json()
+          if (errJson.error) errText = errJson.error
+        } catch {}
+        throw new Error(errText)
+      }
+
+      setProgressModalState((prev) => ({
+        ...prev,
+        statusMessage: 'Finalizing file...',
+        progressPercent: 95,
+        currentStep: 3,
+      }))
+
+      const blob = await res.blob()
+      const objectUrl = URL.createObjectURL(blob)
+
+      lastExportRef.current = {
+        blob,
+        filename,
+        url: objectUrl,
+      }
+
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+
+      setProgressModalState((prev) => ({
+        ...prev,
+        status: 'completed',
+        statusMessage: 'Generation Complete ✓',
+        progressPercent: 100,
+        downloadUrl: objectUrl,
+      }))
+    } catch (err: any) {
+      const msg = err.message || 'Export failed. Please try again.'
+      setExportError(msg)
+      setProgressModalState((prev) => ({
+        ...prev,
+        status: 'failed',
+        statusMessage: 'Export Failed',
+        errorMessage: msg,
+      }))
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
   // Modal Handlers (Close, Retry, Download Again)
   // ---------------------------------------------------------------------------
   const handleCloseModal = () => {
@@ -803,7 +1043,11 @@ export function RegularReportClient({
   }
 
   const handleRetryExport = () => {
-    if (progressModalState.exportName === 'Monthly Stock Excel') {
+    if (progressModalState.exportName === 'Type Wise Report Excel') {
+      handleExportTypeWiseExcel()
+    } else if (progressModalState.exportName === 'Data Entry Excel') {
+      handleExportDataEntryExcel()
+    } else if (progressModalState.exportName === 'Monthly Stock Excel') {
       handleExportMonthlyStockExcel()
     } else if (progressModalState.exportName === 'Monthly Stock PDF') {
       handleExportMonthlyStockPdf()
@@ -1560,6 +1804,296 @@ export function RegularReportClient({
               >
                 <FileSpreadsheet className="w-4 h-4" />
                 Export Closing Stock Excel
+              </Button>
+            </div>
+          </div>
+        </Card>
+
+        {/* =================================================================== */}
+        {/* CARD 4: DATA ENTRY                                                  */}
+        {/* =================================================================== */}
+        <Card
+          title={
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-erp-md bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
+                <FileSpreadsheet className="w-4 h-4" />
+              </div>
+              <div>
+                <span className="text-base font-bold text-ink">DATA ENTRY</span>
+                <span className="block text-xs font-normal text-ink-muted">
+                  Transaction-level Excel ledger (Sewing Needle Data Input + Idle Needle)
+                </span>
+              </div>
+            </div>
+          }
+          className="border-surface-border shadow-erp hover:shadow-erp-md transition-shadow"
+        >
+          <div className="space-y-4">
+            {/* 1. Date Selector */}
+            <div>
+              <label className="block text-xs font-semibold text-ink-muted uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-amber-600" />
+                Date
+              </label>
+              <input
+                type="date"
+                value={deDate}
+                onChange={(e) => setDeDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-surface-border rounded-erp-md bg-surface-card text-ink focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+              />
+            </div>
+
+            {/* 2. Floor Multi-Select */}
+            <div className="relative" ref={deDropdownRef}>
+              <label className="block text-xs font-semibold text-ink-muted uppercase tracking-wider mb-1.5 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-amber-600" />
+                  Floors
+                </span>
+                <span className="text-xs font-normal text-ink-muted">
+                  {deSelectedFloorIds.length === 0
+                    ? 'None selected'
+                    : deSelectedFloorIds.length === initialFloors.length
+                    ? 'All Floors selected'
+                    : `${deSelectedFloorIds.length} of ${initialFloors.length} selected`}
+                </span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => setDeFloorDropdownOpen((prev) => !prev)}
+                className="w-full px-3 py-2 text-sm border border-surface-border rounded-erp-md bg-surface-card text-ink flex items-center justify-between hover:bg-surface-elevated focus:outline-none focus:ring-2 focus:ring-brand"
+              >
+                <span className="truncate">
+                  {deSelectedFloorIds.length === 0
+                    ? 'Select Floors...'
+                    : deSelectedFloorIds.length === initialFloors.length
+                    ? 'All Floors (Complete Building)'
+                    : `${deSelectedFloorIds.length} Floor(s) selected`}
+                </span>
+                <ChevronDown className="w-4 h-4 text-ink-muted ml-2 shrink-0" />
+              </button>
+
+              {deFloorDropdownOpen && (
+                <div className="absolute z-30 left-0 right-0 mt-1 bg-surface-card border border-surface-border rounded-erp-md shadow-erp-lg p-2 max-h-64 flex flex-col">
+                  <div className="p-1 border-b border-surface-border mb-1 flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 absolute left-2 top-2 text-ink-muted" />
+                      <input
+                        type="text"
+                        placeholder="Filter floors..."
+                        value={deFloorSearch}
+                        onChange={(e) => setDeFloorSearch(e.target.value)}
+                        className="w-full pl-7 pr-2 py-1 text-xs border border-surface-border rounded bg-surface-elevated text-ink focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (deSelectedFloorIds.length === initialFloors.length) {
+                          setDeSelectedFloorIds([])
+                        } else {
+                          setDeSelectedFloorIds(initialFloors.map((f) => f.id))
+                        }
+                      }}
+                      className="text-xs font-semibold text-brand hover:underline shrink-0 px-1"
+                    >
+                      {deSelectedFloorIds.length === initialFloors.length
+                        ? 'Deselect All'
+                        : 'Select All'}
+                    </button>
+                  </div>
+
+                  <div className="overflow-y-auto space-y-1 flex-1 pr-1">
+                    {filteredDeFloors.map((floor) => {
+                      const isSelected = deSelectedFloorIds.includes(floor.id)
+                      const displayName = formatFloorDisplayName(
+                        floor.name,
+                        floor.floor_locations?.name
+                      )
+                      return (
+                        <div
+                          key={floor.id}
+                          onClick={() => {
+                            setDeSelectedFloorIds((prev) =>
+                              isSelected ? prev.filter((id) => id !== floor.id) : [...prev, floor.id]
+                            )
+                          }}
+                          className={`flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer text-xs transition-colors ${
+                            isSelected
+                              ? 'bg-brand/10 text-brand font-medium'
+                              : 'hover:bg-surface-elevated text-ink'
+                          }`}
+                        >
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 text-brand shrink-0" />
+                          ) : (
+                            <Square className="w-4 h-4 text-ink-muted shrink-0" />
+                          )}
+                          <span className="truncate">{displayName}</span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 3. Export Excel Action Button */}
+            <div className="pt-3 border-t border-surface-border">
+              <Button
+                variant="primary"
+                onClick={handleExportDataEntryExcel}
+                disabled={isExporting}
+                className="w-full text-xs font-semibold flex items-center justify-center gap-2 bg-amber-600 hover:bg-amber-700 text-white"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Export Excel
+              </Button>
+            </div>
+          </div>
+        </Card>
+
+        {/* =================================================================== */}
+        {/* CARD 5: TYPE WISE REPORT                                            */}
+        {/* =================================================================== */}
+        <Card
+          title={
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-erp-md bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
+                <FileSpreadsheet className="w-4 h-4" />
+              </div>
+              <div>
+                <span className="text-base font-bold text-ink">Type Wise Report</span>
+                <span className="block text-xs font-normal text-ink-muted">
+                  Consolidated needle-wise Excel summary (NEW + RUNNING, separate IDLE sheet)
+                </span>
+              </div>
+            </div>
+          }
+          className="border-surface-border shadow-erp hover:shadow-erp-md transition-shadow"
+        >
+          <div className="space-y-4">
+            {/* 1. Date Selector */}
+            <div>
+              <label className="block text-xs font-semibold text-ink-muted uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                Date
+              </label>
+              <input
+                type="date"
+                value={twDate}
+                onChange={(e) => setTwDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-surface-border rounded-erp-md bg-surface-card text-ink focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+              />
+            </div>
+
+            {/* 2. Floor Multi-Select */}
+            <div className="relative" ref={twDropdownRef}>
+              <label className="block text-xs font-semibold text-ink-muted uppercase tracking-wider mb-1.5 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-indigo-600" />
+                  Floors
+                </span>
+                <span className="text-xs font-normal text-ink-muted">
+                  {twSelectedFloorIds.length === 0
+                    ? 'None selected'
+                    : twSelectedFloorIds.length === initialFloors.length
+                    ? 'All Floors selected'
+                    : `${twSelectedFloorIds.length} of ${initialFloors.length} selected`}
+                </span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => setTwFloorDropdownOpen((prev) => !prev)}
+                className="w-full px-3 py-2 text-sm border border-surface-border rounded-erp-md bg-surface-card text-ink flex items-center justify-between hover:bg-surface-elevated focus:outline-none focus:ring-2 focus:ring-brand"
+              >
+                <span className="truncate">
+                  {twSelectedFloorIds.length === 0
+                    ? 'Select Floors...'
+                    : twSelectedFloorIds.length === initialFloors.length
+                    ? 'All Floors (Complete Building)'
+                    : `${twSelectedFloorIds.length} Floor(s) selected`}
+                </span>
+                <ChevronDown className="w-4 h-4 text-ink-muted ml-2 shrink-0" />
+              </button>
+
+              {twFloorDropdownOpen && (
+                <div className="absolute z-30 left-0 right-0 mt-1 bg-surface-card border border-surface-border rounded-erp-md shadow-erp-lg p-2 max-h-64 flex flex-col">
+                  <div className="p-1 border-b border-surface-border mb-1 flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 absolute left-2 top-2 text-ink-muted" />
+                      <input
+                        type="text"
+                        placeholder="Filter floors..."
+                        value={twFloorSearch}
+                        onChange={(e) => setTwFloorSearch(e.target.value)}
+                        className="w-full pl-7 pr-2 py-1 text-xs border border-surface-border rounded bg-surface-elevated text-ink focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (twSelectedFloorIds.length === initialFloors.length) {
+                          setTwSelectedFloorIds([])
+                        } else {
+                          setTwSelectedFloorIds(initialFloors.map((f) => f.id))
+                        }
+                      }}
+                      className="text-xs font-semibold text-brand hover:underline shrink-0 px-1"
+                    >
+                      {twSelectedFloorIds.length === initialFloors.length
+                        ? 'Deselect All'
+                        : 'Select All'}
+                    </button>
+                  </div>
+
+                  <div className="overflow-y-auto space-y-1 flex-1 pr-1">
+                    {filteredTwFloors.map((floor) => {
+                      const isSelected = twSelectedFloorIds.includes(floor.id)
+                      const displayName = formatFloorDisplayName(
+                        floor.name,
+                        floor.floor_locations?.name
+                      )
+                      return (
+                        <div
+                          key={floor.id}
+                          onClick={() => {
+                            setTwSelectedFloorIds((prev) =>
+                              isSelected ? prev.filter((id) => id !== floor.id) : [...prev, floor.id]
+                            )
+                          }}
+                          className={`flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer text-xs transition-colors ${
+                            isSelected
+                              ? 'bg-brand/10 text-brand font-medium'
+                              : 'hover:bg-surface-elevated text-ink'
+                          }`}
+                        >
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 text-brand shrink-0" />
+                          ) : (
+                            <Square className="w-4 h-4 text-ink-muted shrink-0" />
+                          )}
+                          <span className="truncate">{displayName}</span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 3. Export Excel Action Button */}
+            <div className="pt-3 border-t border-surface-border">
+              <Button
+                variant="primary"
+                onClick={handleExportTypeWiseExcel}
+                disabled={isExporting}
+                className="w-full text-xs font-semibold flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Export Excel
               </Button>
             </div>
           </div>

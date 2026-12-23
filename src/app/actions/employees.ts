@@ -14,6 +14,28 @@ import type { ActionResult, TokenRevealResult } from '@/types'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
+async function actorHasPerm(
+  actor: { isSiteAdmin: boolean; profile: { id: string }; permissions?: string[] },
+  key: string
+): Promise<boolean> {
+  if (actor.isSiteAdmin) return true
+  if (Array.isArray(actor.permissions)) {
+    return actor.permissions.includes(key)
+  }
+  return hasPermission(actor.profile.id, key)
+}
+
+async function requireActorPerm(
+  actor: { isSiteAdmin: boolean; profile: { id: string }; permissions?: string[] },
+  key: string
+): Promise<void> {
+  if (actor.isSiteAdmin) return
+  if (Array.isArray(actor.permissions)) {
+    if (actor.permissions.includes(key)) return
+  }
+  await requirePermission(actor.profile.id, key)
+}
+
 /**
  * Creates a new employee with Supabase Auth identity, profile, and initial activation token (§21).
  */
@@ -21,7 +43,7 @@ export async function createEmployeeAction(
   formData: FormData
 ): Promise<ActionResult<{ tokenPlaintext: string; employeeId: string; name: string }>> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.users.create')
+  await requireActorPerm(actor, 'admin.users.create')
 
   // Extract floor_ids (support multiple checkboxes or single floor_id)
   const rawFloorIds = formData.getAll('floor_ids') as string[]
@@ -149,7 +171,7 @@ export async function updateEmployeeAction(
   formData: FormData
 ): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.users.edit')
+  await requireActorPerm(actor, 'admin.users.edit')
 
   // Extract floor_ids (support multiple checkboxes or single floor_id)
   const rawFloorIds = formData.getAll('floor_ids') as string[]
@@ -270,7 +292,7 @@ export async function toggleEmployeeDisabledAction(
   disable: boolean
 ): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.users.disable')
+  await requireActorPerm(actor, 'admin.users.disable')
 
   // Cannot disable self
   if (userId === actor.profile.id) {
@@ -342,7 +364,7 @@ export async function resetCredentialsAction(
   userId: string
 ): Promise<ActionResult<{ recoveryToken: string; employeeId: string; name: string }>> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.users.reset_credentials')
+  await requireActorPerm(actor, 'admin.users.reset_credentials')
 
   const admin = getAdminClient()
   const { data: targetProfile } = await admin
@@ -413,7 +435,7 @@ export async function revealTokenAction(
   userId: string
 ): Promise<ActionResult<TokenRevealResult>> {
   const actor = await requireActiveAccount()
-  const canView = await hasPermission(actor.profile.id, 'admin.users.view_token')
+  const canView = await actorHasPerm(actor, 'admin.users.view_token')
 
   if (!canView) {
     return { success: false, error: 'Unauthorized: Missing admin.users.view_token permission.' }
@@ -481,7 +503,7 @@ export async function updateEmployeeFloorsAction(
   floorIds: string[]
 ): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.users.edit')
+  await requireActorPerm(actor, 'admin.users.edit')
 
   const admin = getAdminClient()
 
@@ -544,9 +566,7 @@ export async function updateEmployeeFloorsAction(
  */
 export async function deleteEmployeeAction(userId: string): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  const canDelete =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, PERMISSIONS.ADMIN.USERS.DELETE))
+  const canDelete = await actorHasPerm(actor, PERMISSIONS.ADMIN.USERS.DELETE)
 
   if (!canDelete) {
     return {

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { requireActiveAccount } from '@/lib/auth'
-import { hasPermission, requirePermission } from '@/lib/permissions'
+import { actorHasPermission, requireActorPermission } from '@/lib/permissions'
 import { PERMISSIONS } from '@/lib/permissions/keys'
 import { OrganogramPageClient } from '@/components/organogram/organogram-page-client'
 
@@ -14,12 +14,12 @@ export const metadata: Metadata = {
 export default async function OrganogramPage() {
   const user = await requireActiveAccount()
   if (!user.isSiteAdmin) {
-    await requirePermission(user.profile.id, PERMISSIONS.ORGANOGRAM.VIEW)
+    await requireActorPermission(user, PERMISSIONS.ORGANOGRAM.VIEW)
   }
 
   const canViewSettings = user.isSiteAdmin
     ? true
-    : await hasPermission(user.profile.id, PERMISSIONS.ADMIN.SETTINGS.VIEW)
+    : await actorHasPermission(user, PERMISSIONS.ADMIN.SETTINGS.VIEW)
 
   return (
     <OrganogramPageClient

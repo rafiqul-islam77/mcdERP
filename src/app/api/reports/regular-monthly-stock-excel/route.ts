@@ -51,8 +51,8 @@ export async function GET(request: NextRequest) {
   const categoriesParam = searchParams.get('categories') || 'RUNNING,NEW'
   const includeSummary = searchParams.get('summary') !== 'false'
 
-  // Get authorized floors
-  const contextRes = await getAuthorizedContextAction()
+  // Get authorized floors (does not require facility-wide active floor list)
+  const contextRes = await getAuthorizedContextAction(user, { includeAllActiveFloors: false })
   if (!contextRes.success || !contextRes.data) {
     return NextResponse.json(
       { error: contextRes.error || 'Failed to load authorized floors.' },

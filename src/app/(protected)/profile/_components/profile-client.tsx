@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { useRouter } from 'next/navigation'
 import { KeyRound, Save, Lock } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,6 +11,7 @@ import { useToast } from '@/components/ui/toast'
 import type { CurrentUser } from '@/types'
 
 export function ProfileClient({ user }: { user: CurrentUser }) {
+  const router = useRouter()
   const { toast } = useToast()
 
   const [name, setName] = React.useState(user.profile.name)
@@ -32,6 +34,7 @@ export function ProfileClient({ user }: { user: CurrentUser }) {
 
     if (res.success) {
       toast('Name updated successfully.', 'success')
+      router.refresh()
     } else {
       toast(res.error || 'Failed to update name.', 'error')
     }

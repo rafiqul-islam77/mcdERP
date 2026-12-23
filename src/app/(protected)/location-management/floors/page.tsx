@@ -1,5 +1,5 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission, hasPermission } from '@/lib/permissions'
+import { requireActorPermission, actorHasPermission } from '@/lib/permissions'
 import { getAdminClient } from '@/lib/supabase/admin'
 import { FloorManager } from '@/components/admin/floor-form'
 import type { Floor, FloorLocation } from '@/types'
@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic'
 
 export default async function LocationFloorsPage() {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'admin.floors.view')
+  await requireActorPermission(user, 'admin.floors.view')
 
   const admin = getAdminClient()
 
@@ -54,8 +54,8 @@ export default async function LocationFloorsPage() {
   }
 
   const [canCreate, canEdit] = await Promise.all([
-    hasPermission(user.profile.id, 'admin.floors.create'),
-    hasPermission(user.profile.id, 'admin.floors.edit'),
+    actorHasPermission(user, 'admin.floors.create'),
+    actorHasPermission(user, 'admin.floors.edit'),
   ])
 
   return (

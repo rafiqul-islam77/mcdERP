@@ -1,10 +1,10 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { ModulePlaceholder } from '@/components/layout/module-placeholder'
 
 export default async function NeedleMonthlyReportPage() {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'needle.monthly_report.view')
+  await requireActorPermission(user, 'needle.monthly_report.view')
 
   return (
     <ModulePlaceholder

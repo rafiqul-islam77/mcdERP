@@ -1,5 +1,5 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { getAuthorizedContextAction } from '@/app/actions/daily-entry'
 import { DashboardClient } from '@/components/dashboard/dashboard-client'
 import { getDhakaTodayStr } from '@/lib/date/dhaka'
@@ -11,9 +11,9 @@ export const metadata = {
 
 export default async function DashboardPage() {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'dashboard.view')
+  await requireActorPermission(user, 'dashboard.view')
 
-  const contextRes = await getAuthorizedContextAction()
+  const contextRes = await getAuthorizedContextAction(user, { includeAllActiveFloors: false })
   const initialFloors =
     contextRes.success && contextRes.data ? contextRes.data.floors : []
   const allowedCategories =

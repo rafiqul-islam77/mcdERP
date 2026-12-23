@@ -1,11 +1,11 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { getAdminClient } from '@/lib/supabase/admin'
 import { AuditLogClient } from './_components/audit-log-client'
 
 export default async function AuditPage() {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'admin.audit.view')
+  await requireActorPermission(user, 'admin.audit.view')
 
   const admin = getAdminClient()
 

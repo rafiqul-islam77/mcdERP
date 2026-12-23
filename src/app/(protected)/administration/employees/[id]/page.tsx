@@ -1,5 +1,5 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission, hasPermission } from '@/lib/permissions'
+import { requireActorPermission, actorHasPermission } from '@/lib/permissions'
 import { getAdminClient } from '@/lib/supabase/admin'
 import { notFound } from 'next/navigation'
 import { EmployeeDetailClient } from './_components/employee-detail-client'
@@ -13,7 +13,7 @@ export default async function EmployeeDetailPage({
   searchParams: Promise<{ edit?: string }>
 }) {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'admin.users.view')
+  await requireActorPermission(user, 'admin.users.view')
 
   const { id } = await params
   const { edit } = await searchParams
@@ -71,10 +71,10 @@ export default async function EmployeeDetailPage({
 
   // Check permissions
   const [canEditPerm, canDisable, canResetCredentials, canViewToken] = await Promise.all([
-    hasPermission(user.profile.id, 'admin.users.edit'),
-    hasPermission(user.profile.id, 'admin.users.disable'),
-    hasPermission(user.profile.id, 'admin.users.reset_credentials'),
-    hasPermission(user.profile.id, 'admin.users.view_token'),
+    actorHasPermission(user, 'admin.users.edit'),
+    actorHasPermission(user, 'admin.users.disable'),
+    actorHasPermission(user, 'admin.users.reset_credentials'),
+    actorHasPermission(user, 'admin.users.view_token'),
   ])
   const canEdit = user.isSiteAdmin || canEditPerm
   const canManageAvatar = canEdit || user.profile.id === employee.id

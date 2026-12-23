@@ -2,7 +2,7 @@
 
 import { getAdminClient } from '@/lib/supabase/admin'
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
 import { FloorSchema } from '@/lib/validation/schemas'
 import { revalidatePath } from 'next/cache'
@@ -10,7 +10,7 @@ import type { ActionResult } from '@/types'
 
 export async function createFloorAction(formData: FormData): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.floors.create')
+  await requireActorPermission(actor, 'admin.floors.create')
 
   const parsed = FloorSchema.safeParse({
     code: formData.get('code'),
@@ -75,7 +75,7 @@ export async function createFloorAction(formData: FormData): Promise<ActionResul
 
 export async function updateFloorAction(floorId: string, formData: FormData): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.floors.edit')
+  await requireActorPermission(actor, 'admin.floors.edit')
 
   const parsed = FloorSchema.safeParse({
     code: formData.get('code'),
@@ -133,7 +133,7 @@ export async function updateFloorAction(floorId: string, formData: FormData): Pr
 
 export async function toggleFloorActiveAction(floorId: string, active: boolean): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.floors.edit')
+  await requireActorPermission(actor, 'admin.floors.edit')
 
   const admin = getAdminClient()
   const { error } = await admin

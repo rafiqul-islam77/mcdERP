@@ -28,6 +28,17 @@ async function fetchAllNeedleRows(
   }
 }
 
+async function actorHasPerm(
+  actor: { isSiteAdmin: boolean; profile: { id: string }; permissions?: string[] },
+  key: string
+): Promise<boolean> {
+  if (actor.isSiteAdmin) return true
+  if (Array.isArray(actor.permissions)) {
+    return actor.permissions.includes(key)
+  }
+  return hasPermission(actor.profile.id, key)
+}
+
 /**
  * Fetch all needle items with their multi-floor assignments for the specified needle group.
  * Each page reads its own catalog and assignments; empty tables remain empty.
@@ -54,9 +65,7 @@ export async function getNeedleMasterDataAction(params: {
       ? 'needle_management.ideal_needle.view'
       : 'needle_management.needle.view'
 
-  const canView =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, permKey))
+  const canView = await actorHasPerm(actor, permKey)
 
   if (!canView) {
     return {
@@ -297,9 +306,7 @@ export async function toggleNeedleFloorAction(params: {
       ? 'needle_management.ideal_needle.edit'
       : 'needle_management.needle.edit'
 
-  const canEdit =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, permKey))
+  const canEdit = await actorHasPerm(actor, permKey)
 
   if (!canEdit) {
     return {
@@ -424,9 +431,7 @@ export async function bulkSetNeedleFloorsAction(params: {
       ? 'needle_management.ideal_needle.edit'
       : 'needle_management.needle.edit'
 
-  const canEdit =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, permKey))
+  const canEdit = await actorHasPerm(actor, permKey)
 
   if (!canEdit) {
     return {
@@ -540,9 +545,7 @@ export async function inlineUpdateNeedleCellAction(params: {
       ? 'needle_management.ideal_needle.edit'
       : 'needle_management.needle.edit'
 
-  const canEdit =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, permKey))
+  const canEdit = await actorHasPerm(actor, permKey)
 
   if (!canEdit) {
     return {
@@ -658,9 +661,7 @@ export async function createNeedleAction(payload: {
       ? 'needle_management.ideal_needle.create'
       : 'needle_management.needle.create'
 
-  const canCreate =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, permKey))
+  const canCreate = await actorHasPerm(actor, permKey)
 
   if (!canCreate) {
     return {
@@ -820,9 +821,7 @@ export async function deleteNeedleAction(params: {
       ? 'needle_management.ideal_needle.delete'
       : 'needle_management.needle.delete'
 
-  const canDelete =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, permKey))
+  const canDelete = await actorHasPerm(actor, permKey)
 
   if (!canDelete) {
     return {

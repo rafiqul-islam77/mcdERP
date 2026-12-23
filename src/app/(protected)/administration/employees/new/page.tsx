@@ -1,12 +1,12 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { getAdminClient } from '@/lib/supabase/admin'
 import { AddEmployeeClient } from './_components/add-employee-client'
 import type { Floor, Designation, Role } from '@/types'
 
 export default async function AddEmployeePage() {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'admin.users.create')
+  await requireActorPermission(user, 'admin.users.create')
 
   const admin = getAdminClient()
 

@@ -3,39 +3,42 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import type { PermissionKey } from './keys'
 
+export interface ProfileRoleRelation {
+  id: string
+  name: string
+  is_system: boolean
+  active: boolean
+}
+
+export interface ProfilePermissionSource {
+  role_id?: string | null
+  account_state?: string | null
+  deleted_at?: string | null
+  roles?: ProfileRoleRelation | null
+}
+
 /**
- * Retrieve all active permission keys for a given profile ID.
- * Request-scoped deduplication via React cache().
+ * Resolves active permission keys from an already-fetched profile + role relation,
+ * eliminating duplicate `profiles` and `roles` queries within a trusted request.
  */
-export const getUserPermissions = cache(async (profileId: string): Promise<string[]> => {
-  const supabase = await createClient()
-
-  // First fetch the user's role (excluding soft-deleted profiles)
-  const profileRes = await supabase
-    .from('profiles')
-    .select('role_id, deleted_at, roles(id, name, is_system, active)')
-    .eq('id', profileId)
-    .single()
-
-  let profile = profileRes.data
-  if (profileRes.error && (profileRes.error.code === '42703' || profileRes.error.message?.includes('deleted_at'))) {
-    const fallback = await supabase
-      .from('profiles')
-      .select('role_id, roles(id, name, is_system, active)')
-      .eq('id', profileId)
-      .single()
-    profile = fallback.data as typeof profile
-  }
-
-  if (!profile || (profile as { deleted_at?: string | null }).deleted_at || !profile.role_id) {
+export async function resolvePermissionsFromProfileData(
+  profile: ProfilePermissionSource | null | undefined
+): Promise<string[]> {
+  if (
+    !profile ||
+    profile.deleted_at ||
+    (profile.account_state && profile.account_state !== 'active') ||
+    !profile.role_id
+  ) {
     return []
   }
 
-  // If role is inactive, grant no permissions
-  const role = (profile.roles as unknown) as { id: string; name: string; is_system: boolean; active: boolean } | null
+  const role = profile.roles
   if (!role || !role.active) {
     return []
   }
+
+  const supabase = await createClient()
 
   // If Site Admin, grant all permissions
   if (role.is_system && role.name === 'Site Admin') {
@@ -45,7 +48,7 @@ export const getUserPermissions = cache(async (profileId: string): Promise<strin
     return ((allPerms as Array<{ key: string }> | null) || []).map((p) => p.key)
   }
 
-  // Otherwise, fetch role_permissions
+  // Otherwise, fetch role_permissions for this role_id
   const { data: rolePerms } = await supabase
     .from('role_permissions')
     .select('permissions(key)')
@@ -62,6 +65,33 @@ export const getUserPermissions = cache(async (profileId: string): Promise<strin
   }
 
   return perms
+}
+
+/**
+ * Retrieve all active permission keys for a given profile ID.
+ * Request-scoped deduplication via React cache().
+ */
+export const getUserPermissions = cache(async (profileId: string): Promise<string[]> => {
+  const supabase = await createClient()
+
+  // First fetch the user's role (excluding soft-deleted or non-active profiles)
+  const profileRes = await supabase
+    .from('profiles')
+    .select('role_id, account_state, deleted_at, roles(id, name, is_system, active)')
+    .eq('id', profileId)
+    .single()
+
+  let profile = profileRes.data
+  if (profileRes.error && (profileRes.error.code === '42703' || profileRes.error.message?.includes('deleted_at'))) {
+    const fallback = await supabase
+      .from('profiles')
+      .select('role_id, account_state, roles(id, name, is_system, active)')
+      .eq('id', profileId)
+      .single()
+    profile = fallback.data as typeof profile
+  }
+
+  return resolvePermissionsFromProfileData(profile as unknown as ProfilePermissionSource | null)
 })
 
 /**
@@ -70,6 +100,22 @@ export const getUserPermissions = cache(async (profileId: string): Promise<strin
 export async function hasPermission(profileId: string, key: PermissionKey | string): Promise<boolean> {
   const permissions = await getUserPermissions(profileId)
   return permissions.includes(key)
+}
+
+/**
+ * Request-scoped permission check reusing an already-resolved CurrentUser context
+ * (`actor.isSiteAdmin` and `actor.permissions`) when present, falling back to
+ * `hasPermission(actor.profile.id, key)` only if permissions were omitted.
+ */
+export async function actorHasPermission(
+  actor: { isSiteAdmin: boolean; profile: { id: string }; permissions?: string[] },
+  key: PermissionKey | string
+): Promise<boolean> {
+  if (actor.isSiteAdmin) return true
+  if (Array.isArray(actor.permissions)) {
+    return actor.permissions.includes(key)
+  }
+  return hasPermission(actor.profile.id, key)
 }
 
 /**
@@ -107,6 +153,19 @@ export const isSiteAdmin = cache(async (profileId: string): Promise<boolean> => 
  */
 export async function requirePermission(profileId: string, key: PermissionKey | string): Promise<void> {
   const allowed = await hasPermission(profileId, key)
+  if (!allowed) {
+    redirect('/unauthorized')
+  }
+}
+
+/**
+ * Guard reusing an already-resolved CurrentUser context when available.
+ */
+export async function requireActorPermission(
+  actor: { isSiteAdmin: boolean; profile: { id: string }; permissions?: string[] },
+  key: PermissionKey | string
+): Promise<void> {
+  const allowed = await actorHasPermission(actor, key)
   if (!allowed) {
     redirect('/unauthorized')
   }

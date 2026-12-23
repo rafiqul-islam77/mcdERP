@@ -80,19 +80,33 @@ function isUserAuthorizedForFloor(actor: CurrentUser, floorId: string): boolean 
   return assignedIds.includes(floorId)
 }
 
+async function actorHasPerm(
+  actor: { isSiteAdmin: boolean; profile: { id: string }; permissions?: string[] },
+  key: string
+): Promise<boolean> {
+  if (actor.isSiteAdmin) return true
+  if (Array.isArray(actor.permissions)) {
+    return actor.permissions.includes(key)
+  }
+  return hasPermission(actor.profile.id, key)
+}
+
 async function canAccessCategory(
   actorId: string,
   isSiteAdmin: boolean,
-  category: DailyEntryCategory
+  category: DailyEntryCategory,
+  permissions?: string[]
 ): Promise<boolean> {
   if (isSiteAdmin) return true
+  const check = (key: string) =>
+    Array.isArray(permissions) ? Promise.resolve(permissions.includes(key)) : hasPermission(actorId, key)
   switch (category) {
     case 'RUNNING':
-      return await hasPermission(actorId, PERMISSIONS.NEEDLE.DAILY_ENTRY.VIEW)
+      return await check(PERMISSIONS.NEEDLE.DAILY_ENTRY.VIEW)
     case 'NEW':
-      return await hasPermission(actorId, PERMISSIONS.BROKEN.DAILY_ENTRY.VIEW)
+      return await check(PERMISSIONS.BROKEN.DAILY_ENTRY.VIEW)
     case 'IDLE':
-      return await hasPermission(actorId, PERMISSIONS.IDLE.DAILY_ENTRY.VIEW)
+      return await check(PERMISSIONS.IDLE.DAILY_ENTRY.VIEW)
   }
 }
 
@@ -291,11 +305,16 @@ export async function editFloorTransferAction(params: {
 > {
   const actor = await requireActiveAccount()
 
-  const hasEditPerm = actor.isSiteAdmin || (await hasPermission(actor.profile.id, PERMISSIONS.FLOOR_TRANSFER.EDIT))
+  const hasEditPerm = await actorHasPerm(actor, PERMISSIONS.FLOOR_TRANSFER.EDIT)
   if (!hasEditPerm) {
     return { success: false, error: 'Unauthorized: You do not have permission to edit floor transfers.' }
   }
-  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  const hasCat = await canAccessCategory(
+    actor.profile.id,
+    actor.isSiteAdmin,
+    params.category,
+    (actor as { permissions?: string[] }).permissions
+  )
   if (!hasCat) {
     return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
   }
@@ -527,11 +546,16 @@ export async function deleteFloorTransferAction(params: {
 > {
   const actor = await requireActiveAccount()
 
-  const hasDeletePerm = actor.isSiteAdmin || (await hasPermission(actor.profile.id, PERMISSIONS.FLOOR_TRANSFER.DELETE))
+  const hasDeletePerm = await actorHasPerm(actor, PERMISSIONS.FLOOR_TRANSFER.DELETE)
   if (!hasDeletePerm) {
     return { success: false, error: 'Unauthorized: You do not have permission to delete floor transfers.' }
   }
-  const hasCat = await canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)
+  const hasCat = await canAccessCategory(
+    actor.profile.id,
+    actor.isSiteAdmin,
+    params.category,
+    (actor as { permissions?: string[] }).permissions
+  )
   if (!hasCat) {
     return { success: false, error: `Unauthorized: You do not have permission for ${params.category} category.` }
   }

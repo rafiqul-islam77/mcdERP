@@ -2,7 +2,7 @@
 
 import { getAdminClient } from '@/lib/supabase/admin'
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
 import { RoleSchema } from '@/lib/validation/schemas'
 import { revalidatePath } from 'next/cache'
@@ -13,7 +13,7 @@ import type { ActionResult } from '@/types'
  */
 export async function createRoleAction(formData: FormData): Promise<ActionResult<{ id: string }>> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.roles.create')
+  await requireActorPermission(actor, 'admin.roles.create')
 
   const parsed = RoleSchema.safeParse({
     name: formData.get('name'),
@@ -68,7 +68,7 @@ export async function createRoleAction(formData: FormData): Promise<ActionResult
  */
 export async function updateRoleAction(roleId: string, formData: FormData): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.roles.edit')
+  await requireActorPermission(actor, 'admin.roles.edit')
 
   const parsed = RoleSchema.safeParse({
     name: formData.get('name'),
@@ -118,6 +118,7 @@ export async function updateRoleAction(roleId: string, formData: FormData): Prom
   })
 
   revalidatePath('/administration/roles')
+  revalidatePath('/', 'layout')
   return { success: true }
 }
 
@@ -130,7 +131,7 @@ export async function updateRolePermissionsAction(
   permissionKeys: string[]
 ): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.roles.edit')
+  await requireActorPermission(actor, 'admin.roles.edit')
 
   const admin = getAdminClient()
   const { data: role } = await admin.from('roles').select('id, name, is_system').eq('id', roleId).single()
@@ -179,6 +180,7 @@ export async function updateRolePermissionsAction(
   })
 
   revalidatePath('/administration/roles')
+  revalidatePath('/', 'layout')
   return { success: true }
 }
 
@@ -188,7 +190,7 @@ export async function updateRolePermissionsAction(
  */
 export async function deleteRoleAction(roleId: string): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.roles.delete')
+  await requireActorPermission(actor, 'admin.roles.delete')
 
   const admin = getAdminClient()
   const { data: role } = await admin.from('roles').select('id, name, is_system').eq('id', roleId).single()
@@ -231,5 +233,6 @@ export async function deleteRoleAction(roleId: string): Promise<ActionResult> {
   })
 
   revalidatePath('/administration/roles')
+  revalidatePath('/', 'layout')
   return { success: true }
 }

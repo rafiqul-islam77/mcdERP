@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { PERMISSIONS } from '@/lib/permissions/keys'
 import { loadDigitalDisplayData } from '@/lib/digital-display/display-data-service'
 import { DisplayRotation } from '@/components/digital-display/DisplayRotation'
@@ -16,7 +16,7 @@ export const metadata: Metadata = {
 export default async function DigitalDisplayPage() {
   const actor = await requireActiveAccount()
   if (!actor.isSiteAdmin) {
-    await requirePermission(actor.profile.id, PERMISSIONS.DIGITAL_DISPLAY.VIEW)
+    await requireActorPermission(actor, PERMISSIONS.DIGITAL_DISPLAY.VIEW)
   }
 
   const initialPayload = await loadDigitalDisplayData(actor, {
