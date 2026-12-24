@@ -1,4 +1,5 @@
 import { getAdminClient } from '@/lib/supabase/admin'
+import { getCachedPublicSettingsRows } from '@/lib/cache/reference-cache'
 import { requireActiveAccount } from '@/lib/auth'
 import { fetchAllRowsPaginated } from '@/lib/supabase/pagination'
 import {
@@ -39,16 +40,6 @@ export async function getAllCategorySettings(): Promise<
   Map<DailyEntryCategory, { documentNo: string; versionNo: string }>
 > {
   const categories: DailyEntryCategory[] = ['RUNNING', 'NEW', 'IDLE']
-  const keys = [
-    'daily_report.running.document_no',
-    'daily_report.running.version_no',
-    'daily_report.new.document_no',
-    'daily_report.new.version_no',
-    'daily_report.idle.document_no',
-    'daily_report.idle.version_no',
-    'daily_report.document_no',
-    'daily_report.version_no',
-  ]
 
   const settingsMap = new Map<DailyEntryCategory, { documentNo: string; versionNo: string }>()
   for (const cat of categories) {
@@ -56,13 +47,8 @@ export async function getAllCategorySettings(): Promise<
   }
 
   try {
-    const admin = getAdminClient()
-    const { data, error } = await admin
-      .from('system_settings')
-      .select('setting_key, setting_value')
-      .in('setting_key', keys)
-
-    if (error || !data) {
+    const data = await getCachedPublicSettingsRows()
+    if (!data || data.length === 0) {
       return settingsMap
     }
 
@@ -99,13 +85,8 @@ export async function getSystemReportSettings(
   const verKey = `daily_report.${catKey}.version_no`
 
   try {
-    const admin = getAdminClient()
-    const { data, error } = await admin
-      .from('system_settings')
-      .select('setting_key, setting_value')
-      .in('setting_key', [docKey, verKey, 'daily_report.document_no', 'daily_report.version_no'])
-
-    if (error || !data) {
+    const data = await getCachedPublicSettingsRows()
+    if (!data || data.length === 0) {
       return { documentNo: 'QA/03/310', versionNo: '01/2026' }
     }
 

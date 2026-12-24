@@ -1,5 +1,13 @@
 import { getAdminClient } from '@/lib/supabase/admin'
 import { fetchAllRowsPaginated } from '@/lib/supabase/pagination'
+import {
+  getCachedFloorsWithLocations,
+  getCachedIdleNeedleAssignments,
+  getCachedIdleNeedleItems,
+  getCachedNormalNeedleAssignments,
+  getCachedNormalNeedleItems,
+  getCachedPublicSettingsRows,
+} from '@/lib/cache/reference-cache'
 import type { CurrentUser, DailyEntryCategory } from '@/types'
 
 type AdminClient = ReturnType<typeof getAdminClient>
@@ -56,6 +64,63 @@ export interface DashboardAnalyticsAggregateRow {
   delivery: number
   first_tx_date: string | null
   last_qualifying_date: string | null
+}
+
+export interface DashboardMovementRow {
+  floor_id: string
+  needle_item_id: string
+  first_tx_date: string | null
+  last_qualifying_date: string | null
+}
+
+export interface DashboardMonthSummaryRow {
+  month_index: number
+  closing_stock: number
+  received: number
+  delivery: number
+}
+
+const POSTGREST_DEFAULT_MAX_ROWS = 1000
+
+/**
+ * Executes a Supabase PostgREST RPC returning a rowset with deterministic pagination
+ * whenever the returned builder supports `.order()` and `.range()`.
+ * Preserves direct Promise compatibility for lightweight test mocks while refusing
+ * to silently accept an unpaginated response that hits PostgREST's 1,000-row cap.
+ */
+async function executeRpcAllRows<T>(
+  admin: AdminClient,
+  fnName: string,
+  args: Record<string, any>,
+  orderColumns: string[],
+  pageSize = 500
+): Promise<T[]> {
+  const probe = (admin as any).rpc(fnName, args)
+  if (probe && typeof probe.order === 'function' && typeof probe.range === 'function') {
+    return await fetchAllRowsPaginated<T>(() => {
+      let query = (admin as any).rpc(fnName, args)
+      for (const col of orderColumns) {
+        query = query.order(col, { ascending: true })
+      }
+      return query
+    }, pageSize)
+  }
+
+  const { data, error } = await probe
+  if (error) {
+    throw error
+  }
+  if (!Array.isArray(data)) {
+    throw new Error(`Unexpected non-array response from RPC ${fnName}.`)
+  }
+  if (data.length >= POSTGREST_DEFAULT_MAX_ROWS) {
+    const truncErr: any = new Error(
+      `RPC ${fnName} returned ${data.length} rows without pagination; refusing potentially truncated result.`
+    )
+    truncErr.code = 'TRUNCATED_RPC_RESPONSE'
+    throw truncErr
+  }
+  return data as T[]
 }
 
 export interface RawTransactionRow {
@@ -126,22 +191,8 @@ async function fetchCategorySettingsOnce(
   }
 
   try {
-    const keys = [
-      'daily_report.running.document_no',
-      'daily_report.running.version_no',
-      'daily_report.new.document_no',
-      'daily_report.new.version_no',
-      'daily_report.idle.document_no',
-      'daily_report.idle.version_no',
-      'daily_report.document_no',
-      'daily_report.version_no',
-    ]
-    const { data, error } = await admin
-      .from('system_settings')
-      .select('setting_key, setting_value')
-      .in('setting_key', keys)
-
-    if (error || !data) return settingsMap
+    const data = await getCachedPublicSettingsRows(admin)
+    if (!data || data.length === 0) return settingsMap
 
     const valMap = new Map<string, string>()
     for (const s of data) {
@@ -186,72 +237,22 @@ export async function loadSharedNeedleReferenceData(params: {
     ['IDLE', { documentNo: 'QA/03/310', versionNo: '01/2026' }],
   ])
 
-  const [categorySettingsMap, floorResult, nItems, iItems, nAssign, iAssign] = await Promise.all([
+  const requestedFloorSet = new Set(floorIds)
+  const [categorySettingsMap, allFloors, nItems, iItems, allNAssign, allIAssign] = await Promise.all([
     includeReportSettings ? fetchCategorySettingsOnce(admin) : Promise.resolve(defaultSettings),
-    admin
-      .from('floors')
-      .select('id, name, code, active, sort_order, floor_locations(name)')
-      .in('id', floorIds)
-      .order('sort_order', { ascending: true }),
-    needsNormal
-      ? fetchAllRowsPaginated<any>(() =>
-          admin
-            .from('normal_needle_items')
-            .select('id, item_code, needle_type, size_dia, brand, unit_price_usd, active')
-            .order('id', { ascending: true })
-        )
-      : Promise.resolve([]),
-    needsIdle
-      ? fetchAllRowsPaginated<any>(() =>
-          admin
-            .from('idle_needle_items')
-            .select('id, item_code, needle_type, size_dia, brand, unit_price_usd, active')
-            .order('id', { ascending: true })
-        )
-      : Promise.resolve([]),
-    needsNormal
-      ? (async () => {
-          try {
-            return await fetchAllRowsPaginated<any>(() =>
-              admin
-                .from('normal_needle_floor_assignments')
-                .select('id, needle_item_id, floor_id, entry_type')
-                .in('floor_id', floorIds)
-                .order('id', { ascending: true })
-            )
-          } catch (err: any) {
-            if (err?.code === '42703' || err?.message?.includes('entry_type')) {
-              const fb = await fetchAllRowsPaginated<any>(() =>
-                admin
-                  .from('normal_needle_floor_assignments')
-                  .select('id, needle_item_id, floor_id')
-                  .in('floor_id', floorIds)
-                  .order('id', { ascending: true })
-              )
-              return [
-                ...fb.map((a: any) => ({ ...a, entry_type: 'new' })),
-                ...fb.map((a: any) => ({ ...a, entry_type: 'running' })),
-              ]
-            }
-            throw err
-          }
-        })()
-      : Promise.resolve([]),
-    needsIdle
-      ? fetchAllRowsPaginated<any>(() =>
-          admin
-            .from('idle_needle_floor_assignments')
-            .select('id, floor_id, needle_item_id')
-            .in('floor_id', floorIds)
-            .order('id', { ascending: true })
-        )
-      : Promise.resolve([]),
+    getCachedFloorsWithLocations(admin),
+    needsNormal ? getCachedNormalNeedleItems(admin) : Promise.resolve([]),
+    needsIdle ? getCachedIdleNeedleItems(admin) : Promise.resolve([]),
+    needsNormal ? getCachedNormalNeedleAssignments(admin) : Promise.resolve([]),
+    needsIdle ? getCachedIdleNeedleAssignments(admin) : Promise.resolve([]),
   ])
 
-  if (floorResult.error) throw floorResult.error
+  const filteredFloors = allFloors.filter((f) => requestedFloorSet.has(f.id))
+  const nAssign = allNAssign.filter((a) => requestedFloorSet.has(a.floor_id))
+  const iAssign = allIAssign.filter((a) => requestedFloorSet.has(a.floor_id))
 
   const floorMetaMap = new Map<string, FloorMetaEntry>()
-  for (const f of floorResult.data || []) {
+  for (const f of filteredFloors) {
     floorMetaMap.set(f.id, {
       floorName: f.name || 'Unknown Floor',
       floorCode: f.code || null,
@@ -500,35 +501,34 @@ export async function fetchDailyTxAggregatesWithFallback(params: {
 
   if (typeof (params.admin as any)?.rpc === 'function') {
     try {
-      const { data, error } = await (params.admin as any).rpc('get_needle_daily_tx_aggregates', {
-        p_category: params.category,
-        p_floor_ids: params.floorIds,
-        p_date: params.date,
-      })
+      const data = await executeRpcAllRows<any>(
+        params.admin,
+        'get_needle_daily_tx_aggregates',
+        {
+          p_category: params.category,
+          p_floor_ids: params.floorIds,
+          p_date: params.date,
+        },
+        ['floor_id', 'needle_item_id']
+      )
 
-      if (!error && Array.isArray(data)) {
-        const map = new Map<string, DailyTxAggregateRow>()
-        for (const r of data) {
-          map.set(`${r.floor_id}__${r.needle_item_id}`, {
-            floor_id: r.floor_id,
-            needle_item_id: r.needle_item_id,
-            previous: Number(r.previous) || 0,
-            received: Number(r.received) || 0,
-            delivery: Number(r.delivery) || 0,
-            transfer_in: Number(r.transfer_in) || 0,
-            transfer_out: Number(r.transfer_out) || 0,
-            adjustment: Number(r.adjustment) || 0,
-            req_no: r.req_no || null,
-            receive_req_no: r.receive_req_no || null,
-            last_transfer_note: r.last_transfer_note || null,
-          })
-        }
-        return map
+      const map = new Map<string, DailyTxAggregateRow>()
+      for (const r of data) {
+        map.set(`${r.floor_id}__${r.needle_item_id}`, {
+          floor_id: r.floor_id,
+          needle_item_id: r.needle_item_id,
+          previous: Number(r.previous) || 0,
+          received: Number(r.received) || 0,
+          delivery: Number(r.delivery) || 0,
+          transfer_in: Number(r.transfer_in) || 0,
+          transfer_out: Number(r.transfer_out) || 0,
+          adjustment: Number(r.adjustment) || 0,
+          req_no: r.req_no || null,
+          receive_req_no: r.receive_req_no || null,
+          last_transfer_note: r.last_transfer_note || null,
+        })
       }
-
-      if (error && !isRpcUnavailableError(error)) {
-        throw error
-      }
+      return map
     } catch (err) {
       if (!isRpcUnavailableError(err)) {
         throw err
@@ -560,34 +560,33 @@ export async function fetchPeriodTxAggregatesWithFallback(params: {
 
   if (typeof (params.admin as any)?.rpc === 'function') {
     try {
-      const { data, error } = await (params.admin as any).rpc('get_needle_period_tx_aggregates', {
-        p_category: params.category,
-        p_floor_ids: params.floorIds,
-        p_start_date: params.startDate,
-        p_end_date: params.endDate,
-      })
+      const data = await executeRpcAllRows<any>(
+        params.admin,
+        'get_needle_period_tx_aggregates',
+        {
+          p_category: params.category,
+          p_floor_ids: params.floorIds,
+          p_start_date: params.startDate,
+          p_end_date: params.endDate,
+        },
+        ['floor_id', 'needle_item_id']
+      )
 
-      if (!error && Array.isArray(data)) {
-        const map = new Map<string, PeriodTxAggregateRow>()
-        for (const r of data) {
-          map.set(`${r.floor_id}__${r.needle_item_id}`, {
-            floor_id: r.floor_id,
-            needle_item_id: r.needle_item_id,
-            previous: Number(r.previous) || 0,
-            received: Number(r.received) || 0,
-            delivery: Number(r.delivery) || 0,
-            transfer_in: Number(r.transfer_in) || 0,
-            transfer_out: Number(r.transfer_out) || 0,
-            adjustment: Number(r.adjustment) || 0,
-            last_transfer_note: r.last_transfer_note || null,
-          })
-        }
-        return map
+      const map = new Map<string, PeriodTxAggregateRow>()
+      for (const r of data) {
+        map.set(`${r.floor_id}__${r.needle_item_id}`, {
+          floor_id: r.floor_id,
+          needle_item_id: r.needle_item_id,
+          previous: Number(r.previous) || 0,
+          received: Number(r.received) || 0,
+          delivery: Number(r.delivery) || 0,
+          transfer_in: Number(r.transfer_in) || 0,
+          transfer_out: Number(r.transfer_out) || 0,
+          adjustment: Number(r.adjustment) || 0,
+          last_transfer_note: r.last_transfer_note || null,
+        })
       }
-
-      if (error && !isRpcUnavailableError(error)) {
-        throw error
-      }
+      return map
     } catch (err) {
       if (!isRpcUnavailableError(err)) {
         throw err
@@ -612,40 +611,104 @@ export async function fetchDashboardAnalyticsWithFallback(params: {
   asOfDate: string
   monthTargets: { startDate: string; endDate: string }[]
   preloadedRawTxs?: RawTransactionRow[]
-}): Promise<{ usedRpc: boolean; rows: DashboardAnalyticsAggregateRow[]; rawTxs?: RawTransactionRow[] }> {
+}): Promise<{
+  usedRpc: boolean
+  usedSummaryRpc?: boolean
+  rows: DashboardAnalyticsAggregateRow[]
+  summaryMovements?: DashboardMovementRow[]
+  summaryMonths?: DashboardMonthSummaryRow[]
+  rawTxs?: RawTransactionRow[]
+}> {
+  const rpcArgs = {
+    p_category: params.category,
+    p_floor_ids: params.floorIds,
+    p_as_of_date: params.asOfDate,
+    p_month_starts: params.monthTargets.map((m) => m.startDate),
+    p_month_ends: params.monthTargets.map((m) => m.endDate),
+  }
+
   if (!params.preloadedRawTxs && typeof (params.admin as any)?.rpc === 'function') {
+    // Primary path (Phase 8B-1): single-JSONB summary RPC immune to PostgREST max_rows = 1,000
     try {
-      const { data, error } = await (params.admin as any).rpc(
-        'get_needle_dashboard_analytics_aggregates',
-        {
-          p_category: params.category,
-          p_floor_ids: params.floorIds,
-          p_as_of_date: params.asOfDate,
-          p_month_starts: params.monthTargets.map((m) => m.startDate),
-          p_month_ends: params.monthTargets.map((m) => m.endDate),
-        }
+      const { data: summaryData, error: summaryError } = await (params.admin as any).rpc(
+        'get_needle_dashboard_analytics_summary',
+        rpcArgs
       )
 
-      if (!error && Array.isArray(data)) {
-        const rows: DashboardAnalyticsAggregateRow[] = data.map((r: any) => ({
-          record_kind: r.record_kind,
-          floor_id: r.floor_id,
-          needle_item_id: r.needle_item_id,
-          month_index: Number(r.month_index) || 0,
-          closing_stock: Number(r.closing_stock) || 0,
-          received: Number(r.received) || 0,
-          delivery: Number(r.delivery) || 0,
-          first_tx_date: r.first_tx_date || null,
-          last_qualifying_date: r.last_qualifying_date || null,
-        }))
-        return { usedRpc: true, rows }
+      if (!summaryError && summaryData && typeof summaryData === 'object' && !Array.isArray(summaryData)) {
+        const rawMovements = summaryData.movements
+        const rawMonths = summaryData.months
+        const expectedMovements = Number(summaryData.total_movement_count)
+        const expectedMonths = Number(summaryData.total_month_count)
+
+        const isValid =
+          Array.isArray(rawMovements) &&
+          Array.isArray(rawMonths) &&
+          Number.isFinite(expectedMovements) &&
+          Number.isFinite(expectedMonths) &&
+          rawMovements.length === expectedMovements &&
+          rawMonths.length === expectedMonths &&
+          (params.floorIds.length === 0 || rawMonths.length === params.monthTargets.length)
+
+        if (!isValid) {
+          throw new Error(
+            `Incomplete summary response from get_needle_dashboard_analytics_summary for ${params.category}.`
+          )
+        }
+
+        return {
+          usedRpc: true,
+          usedSummaryRpc: true,
+          rows: [],
+          summaryMovements: rawMovements.map((m: any) => ({
+            floor_id: m.floor_id,
+            needle_item_id: m.needle_item_id,
+            first_tx_date: m.first_tx_date || null,
+            last_qualifying_date: m.last_qualifying_date || null,
+          })),
+          summaryMonths: rawMonths.map((m: any) => ({
+            month_index: Number(m.month_index) || 0,
+            closing_stock: Number(m.closing_stock) || 0,
+            received: Number(m.received) || 0,
+            delivery: Number(m.delivery) || 0,
+          })),
+        }
       }
 
-      if (error && !isRpcUnavailableError(error)) {
-        throw error
+      if (summaryError && !isRpcUnavailableError(summaryError)) {
+        throw summaryError
       }
     } catch (err) {
       if (!isRpcUnavailableError(err)) {
+        throw err
+      }
+    }
+
+    // Secondary path (pre-migration compatibility): deterministically paginated legacy RPC
+    try {
+      const data = await executeRpcAllRows<any>(
+        params.admin,
+        'get_needle_dashboard_analytics_aggregates',
+        rpcArgs,
+        ['record_kind', 'floor_id', 'needle_item_id', 'month_index']
+      )
+
+      const rows: DashboardAnalyticsAggregateRow[] = data.map((r: any) => ({
+        record_kind: r.record_kind,
+        floor_id: r.floor_id,
+        needle_item_id: r.needle_item_id,
+        month_index: Number(r.month_index) || 0,
+        closing_stock: Number(r.closing_stock) || 0,
+        received: Number(r.received) || 0,
+        delivery: Number(r.delivery) || 0,
+        first_tx_date: r.first_tx_date || null,
+        last_qualifying_date: r.last_qualifying_date || null,
+      }))
+      return { usedRpc: true, usedSummaryRpc: false, rows }
+    } catch (err: any) {
+      if (err?.code === 'TRUNCATED_RPC_RESPONSE') {
+        // Explicit refusal of unpaginated >=1,000-row response -> fall through to authoritative raw scan
+      } else if (!isRpcUnavailableError(err)) {
         throw err
       }
     }
@@ -668,8 +731,15 @@ export async function fetchDashboardAnalyticsWithFallback(params: {
 
 /**
  * Batch-fetches the latest RECEIVE and ISSUE transaction dates (<= cutoffDate)
- * separately per (floor_id, category, needle_item_id) using the existing paginated
- * query system. Returns a Map keyed by `${floor_id}__${category}__${needle_item_id}`.
+ * separately per (floor_id, category, needle_item_id).
+ *
+ * Primary path (Phase 8B-2 / PIPE-001): calls the single-JSONB PostgreSQL RPC
+ * `get_needle_closing_stock_activity_dates` (immune to PostgREST max_rows = 1,000)
+ * with strict `total_row_count` validation.
+ * Fallback path (pre-migration compatibility): ONLY when the RPC is unavailable
+ * (`42883` / `PGRST202` / missing function), falls back to complete paginated
+ * retrieval via `fetchAllRowsPaginated`. Permission/auth errors (`42501`, etc.)
+ * are always rethrown and never bypassed.
  */
 export async function fetchClosingStockActivityDates(params: {
   cutoffDate: string
@@ -702,8 +772,68 @@ export async function fetchClosingStockActivityDates(params: {
     return result
   }
 
+  const hasRpcFn = typeof (admin as any)?.rpc === 'function'
+
   const groupResults = await Promise.all(
     categoryGroups.map(async ({ category, floorIds }) => {
+      if (hasRpcFn) {
+        try {
+          const { data, error } = await (admin as any).rpc(
+            'get_needle_closing_stock_activity_dates',
+            {
+              p_category: category,
+              p_floor_ids: floorIds,
+              p_cutoff_date: params.cutoffDate,
+            }
+          )
+
+          if (error) {
+            if (!isRpcUnavailableError(error)) {
+              throw error
+            }
+          } else if (data && typeof data === 'object' && !Array.isArray(data)) {
+            const rawRows = (data as any).rows
+            const expectedCount = Number((data as any).total_row_count)
+            const isValid =
+              Array.isArray(rawRows) &&
+              Number.isFinite(expectedCount) &&
+              expectedCount >= 0 &&
+              rawRows.length === expectedCount
+
+            if (!isValid) {
+              throw new Error(
+                `Incomplete response from get_needle_closing_stock_activity_dates for ${category}.`
+              )
+            }
+
+            return {
+              category,
+              mode: 'rpc' as const,
+              aggregatedRows: rawRows.map((r: any) => ({
+                floor_id: String(r.floor_id),
+                needle_item_id: String(r.needle_item_id),
+                lastReceiveDate:
+                  typeof r.last_receive_date === 'string' && r.last_receive_date
+                    ? r.last_receive_date.slice(0, 10)
+                    : null,
+                lastDeliveryDate:
+                  typeof r.last_delivery_date === 'string' && r.last_delivery_date
+                    ? r.last_delivery_date.slice(0, 10)
+                    : null,
+              })),
+            }
+          } else {
+            throw new Error(
+              `Unexpected response payload from get_needle_closing_stock_activity_dates for ${category}.`
+            )
+          }
+        } catch (err) {
+          if (!isRpcUnavailableError(err)) {
+            throw err
+          }
+        }
+      }
+
       const table = getCategoryTransactionTableName(category)
       const rows = await fetchAllRowsPaginated<{
         id: string
@@ -720,17 +850,27 @@ export async function fetchClosingStockActivityDates(params: {
           .lte('transaction_date', params.cutoffDate)
           .order('id', { ascending: true })
       )
-      return { category, rows }
+      return { category, mode: 'raw' as const, rows }
     })
   )
 
-  for (const { category, rows } of groupResults) {
-    for (const row of rows) {
+  for (const group of groupResults) {
+    if (group.mode === 'rpc') {
+      for (const row of group.aggregatedRows) {
+        result.set(`${row.floor_id}__${group.category}__${row.needle_item_id}`, {
+          lastReceiveDate: row.lastReceiveDate,
+          lastDeliveryDate: row.lastDeliveryDate,
+        })
+      }
+      continue
+    }
+
+    for (const row of group.rows) {
       const txDate =
         typeof row.transaction_date === 'string' ? row.transaction_date.slice(0, 10) : null
       if (!txDate) continue
 
-      const key = `${row.floor_id}__${category}__${row.needle_item_id}`
+      const key = `${row.floor_id}__${group.category}__${row.needle_item_id}`
       let entry = result.get(key)
       if (!entry) {
         entry = { lastReceiveDate: null, lastDeliveryDate: null }

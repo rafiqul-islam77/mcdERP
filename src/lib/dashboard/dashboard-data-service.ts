@@ -1,4 +1,5 @@
 import { getAdminClient } from '@/lib/supabase/admin'
+import { getCachedPublicSettingsRows } from '@/lib/cache/reference-cache'
 import { getBatchDailyReportData } from '@/lib/reports/daily-report-service'
 import { getBatchMonthlyReportData, getMonthBoundaries } from '@/lib/reports/monthly-report-service'
 import {
@@ -61,17 +62,12 @@ export async function getDashboardFacilitySettings(): Promise<{
   manpowerCount: number | null
 }> {
   try {
-    const admin = getAdminClient()
-    const { data, error } = await admin
-      .from('system_settings')
-      .select('setting_key, setting_value')
-      .in('setting_key', ['total_needle_booth', 'total_manpower'])
-
-    if (error || !data) {
+    const data = await getCachedPublicSettingsRows()
+    if (!data || data.length === 0) {
       return { needleBoothCount: null, manpowerCount: null }
     }
 
-    const map = new Map<string, string>()
+    const map = new Map<string, string | null>()
     for (const row of data) {
       map.set(row.setting_key, row.setting_value)
     }
@@ -343,7 +339,34 @@ export async function getDashboardDataWithReports(
   }))
 
   for (const { category, res } of analyticsByCategory) {
-    if (res.usedRpc) {
+    if (res.usedSummaryRpc && res.summaryMovements && res.summaryMonths) {
+      for (const m of res.summaryMovements) {
+        const key = `${m.floor_id}__${category}__${m.needle_item_id}`
+        if (!assignedFloorItemKeys.has(key)) continue
+        itemMovementMap.set(key, {
+          firstDate: m.first_tx_date,
+          lastDate: m.last_qualifying_date,
+        })
+      }
+      for (const monthRow of res.summaryMonths) {
+        const idx = monthRow.month_index - 1
+        const bucket = monthBuckets[idx]
+        if (!bucket) continue
+        if (category === 'RUNNING') {
+          bucket.runningStock += monthRow.closing_stock
+          bucket.runningReceived += monthRow.received
+          bucket.runningDelivery += monthRow.delivery
+        } else if (category === 'NEW') {
+          bucket.newStock += monthRow.closing_stock
+          bucket.newReceived += monthRow.received
+          bucket.newDelivery += monthRow.delivery
+        } else if (category === 'IDLE') {
+          bucket.idleStock += monthRow.closing_stock
+          bucket.idleReceived += monthRow.received
+          bucket.idleDelivery += monthRow.delivery
+        }
+      }
+    } else if (res.usedRpc) {
       for (const row of res.rows) {
         const key = `${row.floor_id}__${category}__${row.needle_item_id}`
         if (!assignedFloorItemKeys.has(key)) continue

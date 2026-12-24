@@ -5,6 +5,10 @@ import { requireActiveAccount } from '@/lib/auth'
 import { hasPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
 import { fetchAllRowsPaginated } from '@/lib/supabase/pagination'
+import {
+  fetchDailyTxAggregatesWithFallback,
+  type DailyTxAggregateRow,
+} from '@/lib/reports/shared-analytics-data'
 import { getDhakaTodayStr, shiftIsoDate } from '@/lib/date/dhaka'
 import { revalidatePath } from 'next/cache'
 import type {
@@ -520,19 +524,16 @@ export async function getDailyEntrySheetAction(params: {
       sheetReqNoValue = (sheetData as any).req_no ?? null
     }
 
-    // 6. Fetch historical and current day transactions for this floor and assigned items
-    let transactions: any[] = []
+    // 6. Fetch aggregated historical + current-day balances via Phase 6 RPC (with automatic paginated fallback)
+    let txAggMap = new Map<string, DailyTxAggregateRow>()
     if (dbReady) {
       try {
-        transactions = await fetchAllRowsPaginated<any>(() =>
-          admin
-            .from(tables.transactions)
-            .select('id, needle_item_id, transaction_date, transaction_type, quantity, req_no, notes')
-            .eq('floor_id', params.floorId)
-            .in('needle_item_id', assignedItemIds)
-            .lte('transaction_date', params.date)
-            .order('id', { ascending: true })
-        )
+        txAggMap = await fetchDailyTxAggregatesWithFallback({
+          admin,
+          category: params.category,
+          floorIds: [params.floorId],
+          date: params.date,
+        })
       } catch (txError: any) {
         if (['42P01', 'PGRST205'].includes(txError?.code)) {
           dbReady = false
@@ -578,62 +579,15 @@ export async function getDailyEntrySheetAction(params: {
     }
 
     const rows: DailyEntryRowItem[] = (needleItems || []).map((item: any) => {
-      const itemTx = transactions.filter((t: any) => t.needle_item_id === item.id)
-
-      let previous = 0
-      let received = 0
-      let delivery = 0
-      let transfer_in = 0
-      let transfer_out = 0
-      let adjustment = 0
-      let req_no: string | null = null
-      let last_transfer_note: string | null = null
-
-      for (const tx of itemTx) {
-        const qty = Number(tx.quantity) || 0
-        const isPrior = tx.transaction_date < params.date
-        const isCurrent = tx.transaction_date === params.date
-
-        if (isPrior) {
-          switch (tx.transaction_type) {
-            case 'OPENING':
-            case 'RECEIVE':
-            case 'TRANSFER_IN':
-            case 'ADJUSTMENT_IN':
-              previous += qty
-              break
-            case 'ISSUE':
-            case 'TRANSFER_OUT':
-            case 'ADJUSTMENT_OUT':
-              previous -= qty
-              break
-          }
-        } else if (isCurrent) {
-          if (tx.req_no) req_no = tx.req_no
-          switch (tx.transaction_type) {
-            case 'RECEIVE':
-              received += qty
-              break
-            case 'ISSUE':
-              delivery += qty
-              break
-            case 'TRANSFER_IN':
-              transfer_in += qty
-              if (tx.notes) last_transfer_note = tx.notes
-              break
-            case 'TRANSFER_OUT':
-              transfer_out += qty
-              if (tx.notes) last_transfer_note = tx.notes
-              break
-            case 'ADJUSTMENT_IN':
-              adjustment += qty
-              break
-            case 'ADJUSTMENT_OUT':
-              adjustment -= qty
-              break
-          }
-        }
-      }
+      const agg = txAggMap.get(`${params.floorId}__${item.id}`)
+      const previous = agg?.previous ?? 0
+      const received = agg?.received ?? 0
+      const delivery = agg?.delivery ?? 0
+      const transfer_in = agg?.transfer_in ?? 0
+      const transfer_out = agg?.transfer_out ?? 0
+      const adjustment = agg?.adjustment ?? 0
+      const req_no: string | null = agg?.req_no ?? null
+      const last_transfer_note: string | null = agg?.last_transfer_note ?? null
 
       const present = previous + received + transfer_in - delivery - transfer_out + adjustment
       const bnr = bnrMap.get(item.id) || 0
@@ -658,12 +612,13 @@ export async function getDailyEntrySheetAction(params: {
     })
 
     let sheetReqNo: string | null = sheetReqNoValue
-    if (!sheetReqNo && transactions.length > 0) {
-      const curReceive = transactions.find(
-        (t: any) => t.transaction_date === params.date && t.transaction_type === 'RECEIVE' && t.req_no
-      )
-      if (curReceive?.req_no) {
-        sheetReqNo = curReceive.req_no
+    if (!sheetReqNo && txAggMap.size > 0) {
+      for (const item of needleItems || []) {
+        const agg = txAggMap.get(`${params.floorId}__${item.id}`)
+        if (agg?.receive_req_no) {
+          sheetReqNo = agg.receive_req_no
+          break
+        }
       }
     }
 

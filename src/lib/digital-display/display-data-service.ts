@@ -1,4 +1,5 @@
 import { getAdminClient } from '@/lib/supabase/admin'
+import { getCachedPublicSettingsRows } from '@/lib/cache/reference-cache'
 import { hasPermission } from '@/lib/permissions'
 import { PERMISSIONS } from '@/lib/permissions/keys'
 import { getDashboardDataWithReports } from '@/lib/dashboard/dashboard-data-service'
@@ -27,7 +28,6 @@ import type {
 
 export { buildDigitalDisplayOrganogramView }
 import {
-  ALL_DIGITAL_DISPLAY_SETTING_KEYS,
   extractDigitalDisplaySettings,
   getDhakaBusinessDateParts,
 } from './display-settings'
@@ -72,17 +72,14 @@ function isUserAuthorizedForFloor(actor: CurrentUser, floorId: string): boolean 
  */
 export async function getDigitalDisplaySettings(): Promise<DigitalDisplaySettings> {
   try {
-    const admin = getAdminClient()
-    const { data, error } = await admin
-      .from('system_settings')
-      .select('setting_key, setting_value')
-      .in('setting_key', ALL_DIGITAL_DISPLAY_SETTING_KEYS)
-
-    if (error || !data) {
+    const data = await getCachedPublicSettingsRows()
+    if (!data || data.length === 0) {
       return extractDigitalDisplaySettings([])
     }
 
-    return extractDigitalDisplaySettings(data)
+    return extractDigitalDisplaySettings(
+      data.map((r) => ({ setting_key: r.setting_key, setting_value: r.setting_value ?? '' }))
+    )
   } catch {
     return extractDigitalDisplaySettings([])
   }
