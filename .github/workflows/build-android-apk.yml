@@ -1,0 +1,269 @@
+name: Build GMS MCD ERP Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'APK build type (release requires Android signing secrets)'
+        required: true
+        type: choice
+        default: release
+        options:
+          - release
+          - debug
+      version_name:
+        description: 'Android versionName (e.g. 1.0.0)'
+        required: false
+        type: string
+        default: '1.0.0'
+      version_code:
+        description: 'Monotonic integer Android versionCode (increment for every update)'
+        required: false
+        type: string
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-twa-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-apk:
+    name: Build Android TWA APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      TWA_DIR: android/twa
+      PACKAGE_NAME: com.gms.mcderp
+      APP_HOST: gms-mcd.vercel.app
+      APP_URL: https://gms-mcd.vercel.app/
+      JAVA_VERSION: '17'
+      GRADLE_VERSION: '8.9'
+      ANDROID_COMPILE_SDK: '35'
+      ANDROID_BUILD_TOOLS: '35.0.0'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate workflow inputs
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)?$ ]]; then
+            echo "::error::Invalid version_name format. Expected semver like 1.0.0"
+            exit 1
+          fi
+          if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid version_code. Expected a positive integer (1, 2, 3, ...)"
+            exit 1
+          fi
+          echo "VERSION_NAME=$INPUT_VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$INPUT_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "BUILD_TYPE=$INPUT_BUILD_TYPE" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform 35 and build-tools 35.0.0
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-${ANDROID_COMPILE_SDK}" "build-tools;${ANDROID_BUILD_TOOLS}"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Decode release keystore from GitHub Secrets
+        if: ${{ inputs.build_type == 'release' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -z "${ANDROID_KEYSTORE_BASE64}" ] && missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -z "${ANDROID_KEYSTORE_PASSWORD}" ] && missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -z "${ANDROID_KEY_ALIAS}" ] && missing="$missing ANDROID_KEY_ALIAS"
+          [ -z "${ANDROID_KEY_PASSWORD}" ] && missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required GitHub Actions secrets for release signing:$missing"
+            echo "Configure those secrets in Repository Settings -> Secrets and variables -> Actions, or rerun with build_type=debug for testing."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+          # Verify keystore readability without printing any passwords
+          FINGERPRINT=$(keytool -list -v \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -alias "$ANDROID_KEY_ALIAS" \
+            | awk '/SHA256:/ {print $2; exit}')
+
+          if [ -z "$FINGERPRINT" ]; then
+            echo "::error::Failed to extract SHA-256 fingerprint from release keystore. Check alias and keystore password."
+            exit 1
+          fi
+          echo "CERT_SHA256=$FINGERPRINT" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        if: ${{ inputs.build_type == 'release' }}
+        working-directory: ${{ env.TWA_DIR }}
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon assembleRelease \
+            -PversionName="$VERSION_NAME" \
+            -PversionCode="$VERSION_CODE"
+
+      - name: Build debug APK
+        if: ${{ inputs.build_type == 'debug' }}
+        working-directory: ${{ env.TWA_DIR }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon assembleDebug \
+            -PversionName="$VERSION_NAME" \
+            -PversionCode="$VERSION_CODE"
+
+      - name: Verify APK signature, metadata, permissions, and generate assetlinks.json
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_SDK_ROOT / ANDROID_HOME is not set."
+            exit 1
+          fi
+          BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}"
+          mkdir -p "$TWA_DIR/dist"
+
+          if [ "$BUILD_TYPE" = "release" ]; then
+            RAW_APK="$TWA_DIR/app/build/outputs/apk/release/app-release.apk"
+            OUT_APK="$TWA_DIR/dist/GMS-MCD-ERP-android.apk"
+            ASSETLINKS_FILE="$TWA_DIR/dist/assetlinks.json"
+          else
+            RAW_APK="$TWA_DIR/app/build/outputs/apk/debug/app-debug.apk"
+            OUT_APK="$TWA_DIR/dist/GMS-MCD-ERP-android-debug.apk"
+            ASSETLINKS_FILE="$TWA_DIR/dist/assetlinks-debug.json"
+          fi
+
+          if [ ! -f "$RAW_APK" ]; then
+            echo "::error::Expected APK not found at $RAW_APK"
+            exit 1
+          fi
+
+          cp "$RAW_APK" "$OUT_APK"
+          APK_BYTES=$(stat -c%s "$OUT_APK")
+          echo "APK_FILE=$(basename "$OUT_APK")" >> "$GITHUB_ENV"
+          echo "APK_BYTES=$APK_BYTES" >> "$GITHUB_ENV"
+
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          AAPT="$BUILD_TOOLS_DIR/aapt"
+
+          echo "=== apksigner verify ==="
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$OUT_APK")
+          echo "$VERIFY_OUT"
+
+          # Extract actual SHA-256 digest from signed APK and format with colons
+          RAW_HEX=$(echo "$VERIFY_OUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2; exit}' | tr '[:lower:]' '[:upper:]')
+          if [ -z "$RAW_HEX" ]; then
+            echo "::error::Could not extract SHA-256 certificate digest from signed APK."
+            exit 1
+          fi
+          COLON_SHA256=$(echo "$RAW_HEX" | sed 's/../&:/g; s/:$//')
+          echo "APK_CERT_SHA256=$COLON_SHA256" >> "$GITHUB_ENV"
+
+          echo "=== aapt dump badging (summary) ==="
+          "$AAPT" dump badging "$OUT_APK" | grep -E "package:|application-label|launchable-activity|sdkVersion|targetSdkVersion" || true
+
+          echo "=== aapt dump permissions ==="
+          "$AAPT" dump permissions "$OUT_APK"
+
+          # Verify no dangerous permissions slipped into manifest
+          if "$AAPT" dump permissions "$OUT_APK" | grep -qE "CAMERA|RECORD_AUDIO|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|READ_CONTACTS|READ_SMS|READ_PHONE_STATE|WRITE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE"; then
+            echo "::error::Unexpected dangerous permission detected in APK!"
+            exit 1
+          fi
+
+          # Generate Digital Asset Links JSON using the ACTUAL APK signing fingerprint
+          python3 - "$PACKAGE_NAME" "$COLON_SHA256" "$ASSETLINKS_FILE" <<'PY'
+          import json, sys
+          pkg, sha256, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          payload = [
+              {
+                  "relation": ["delegate_permission/common.handle_all_urls"],
+                  "target": {
+                      "namespace": "android_app",
+                      "package_name": pkg,
+                      "sha256_cert_fingerprints": [sha256],
+                  },
+              }
+          ]
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(payload, f, indent=2)
+              f.write("\n")
+          PY
+
+          echo "=== Generated Asset Links ($ASSETLINKS_FILE) ==="
+          cat "$ASSETLINKS_FILE"
+
+      - name: Write build summary
+        if: always() && env.APK_FILE != ''
+        run: |
+          {
+            echo "## GMS MCD ERP — Android TWA APK Build Summary"
+            echo ""
+            echo "| Property | Value |"
+            echo "|---|---|"
+            echo "| App Name | GMS MCD ERP |"
+            echo "| Package ID | \`$PACKAGE_NAME\` |"
+            echo "| Production URL | \`$APP_URL\` |"
+            echo "| Build Type | \`$BUILD_TYPE\` |"
+            echo "| Version Name | \`$VERSION_NAME\` |"
+            echo "| Version Code | \`$VERSION_CODE\` |"
+            echo "| APK File | \`$APK_FILE\` |"
+            echo "| APK Size | \`$APK_BYTES bytes\` |"
+            echo "| Signing Cert SHA-256 | \`$APK_CERT_SHA256\` |"
+            echo ""
+            echo "### Next Step for Standalone (Fullscreen) TWA Display"
+            echo "Set Vercel environment variable \`ANDROID_TWA_SHA256_FINGERPRINT\` to the **release** certificate SHA-256 fingerprint above so \`https://$APP_HOST/.well-known/assetlinks.json\` serves the verified ownership statement."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload downloadable APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gms-mcd-erp-android-${{ inputs.build_type }}-v${{ env.VERSION_NAME }}-c${{ env.VERSION_CODE }}
+          path: |
+            ${{ env.TWA_DIR }}/dist/*.apk
+            ${{ env.TWA_DIR }}/dist/*.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_PATH:-}" ] && [ -f "$ANDROID_KEYSTORE_PATH" ]; then
+            shred -u "$ANDROID_KEYSTORE_PATH" 2>/dev/null || rm -f "$ANDROID_KEYSTORE_PATH"
+          fi
