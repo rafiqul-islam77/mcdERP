@@ -1,12 +1,12 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission, hasPermission } from '@/lib/permissions'
+import { requireActorPermission, actorHasPermission } from '@/lib/permissions'
 import { getAdminClient } from '@/lib/supabase/admin'
 import { DesignationManager } from '@/components/admin/designation-form'
 import type { Designation } from '@/types'
 
 export default async function DesignationsPage() {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'admin.designations.view')
+  await requireActorPermission(user, 'admin.designations.view')
 
   const admin = getAdminClient()
   const { data: designations } = await admin
@@ -15,8 +15,8 @@ export default async function DesignationsPage() {
     .order('sort_order', { ascending: true })
 
   const [canCreate, canEdit] = await Promise.all([
-    hasPermission(user.profile.id, 'admin.designations.create'),
-    hasPermission(user.profile.id, 'admin.designations.edit'),
+    actorHasPermission(user, 'admin.designations.create'),
+    actorHasPermission(user, 'admin.designations.edit'),
   ])
 
   return (

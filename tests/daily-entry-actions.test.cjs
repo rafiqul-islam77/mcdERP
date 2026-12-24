@@ -184,6 +184,8 @@ function setupMock({
 
   const actions = moduleFrom('src/app/actions/daily-entry.ts', {
     '@/lib/supabase/admin': { getAdminClient: () => admin },
+    '@/lib/supabase/pagination': moduleFrom('src/lib/supabase/pagination.ts'),
+    '@/lib/date/dhaka': moduleFrom('src/lib/date/dhaka.ts'),
     '@/lib/auth': {
       requireActiveAccount: async () => ({
         isSiteAdmin,

@@ -22,23 +22,35 @@ import type {
   Floor,
 } from '@/types'
 
+async function actorHasPerm(actor: any, key: string): Promise<boolean> {
+  if (actor?.isSiteAdmin) return true
+  if (Array.isArray(actor?.permissions)) {
+    return actor.permissions.includes(key)
+  }
+  return await hasPermission(actor.profile.id, key)
+}
+
 /**
  * Check if the user is authorized to view daily reports for a given category.
  */
 export async function canViewDailyReport(
   actorId: string,
   isSiteAdmin: boolean,
-  category: DailyEntryCategory
+  category: DailyEntryCategory,
+  permissions?: string[]
 ): Promise<boolean> {
   if (isSiteAdmin) return true
 
+  const checkKey = async (key: string) =>
+    Array.isArray(permissions) ? permissions.includes(key) : await hasPermission(actorId, key)
+
   switch (category) {
     case 'RUNNING':
-      return await hasPermission(actorId, 'needle.daily_report.view')
+      return await checkKey('needle.daily_report.view')
     case 'NEW':
-      return await hasPermission(actorId, 'broken.daily_report.view')
+      return await checkKey('broken.daily_report.view')
     case 'IDLE':
-      return await hasPermission(actorId, 'idle.daily_report.view')
+      return await checkKey('idle.daily_report.view')
   }
 }
 
@@ -47,34 +59,39 @@ export async function canViewDailyReport(
  */
 export async function getAuthorizedDailyReportCategories(
   actorId: string,
-  isSiteAdmin: boolean
+  isSiteAdmin: boolean,
+  permissions?: string[]
 ): Promise<DailyEntryCategory[]> {
   if (isSiteAdmin) {
     return ['RUNNING', 'NEW', 'IDLE']
   }
   const categories: DailyEntryCategory[] = []
-  if (await canViewDailyReport(actorId, isSiteAdmin, 'RUNNING')) categories.push('RUNNING')
-  if (await canViewDailyReport(actorId, isSiteAdmin, 'NEW')) categories.push('NEW')
-  if (await canViewDailyReport(actorId, isSiteAdmin, 'IDLE')) categories.push('IDLE')
+  if (await canViewDailyReport(actorId, isSiteAdmin, 'RUNNING', permissions)) categories.push('RUNNING')
+  if (await canViewDailyReport(actorId, isSiteAdmin, 'NEW', permissions)) categories.push('NEW')
+  if (await canViewDailyReport(actorId, isSiteAdmin, 'IDLE', permissions)) categories.push('IDLE')
   return categories
 }
 
 /**
  * Get authorized floors and categories specifically for Daily Report.
  */
-export async function getAuthorizedDailyReportContextAction(): Promise<
+export async function getAuthorizedDailyReportContextAction(existingActor?: any): Promise<
   ActionResult<{
     floors: Floor[]
     allowedCategories: DailyEntryCategory[]
   }>
 > {
-  const actor = await requireActiveAccount()
-  const entryContextRes = await getAuthorizedContextAction()
+  const actor = existingActor || (await requireActiveAccount())
+  const entryContextRes = await (getAuthorizedContextAction as (a?: any, o?: any) => ReturnType<typeof getAuthorizedContextAction>)(actor, { includeAllActiveFloors: false })
   if (!entryContextRes.success || !entryContextRes.data) {
     return { success: false, error: entryContextRes.error || 'Failed to load authorized floors.' }
   }
 
-  const allowedCategories = await getAuthorizedDailyReportCategories(actor.profile.id, actor.isSiteAdmin)
+  const allowedCategories = await getAuthorizedDailyReportCategories(
+    actor.profile.id,
+    actor.isSiteAdmin,
+    actor.permissions
+  )
 
   return {
     success: true,
@@ -92,9 +109,15 @@ export async function getDailyReportAction(params: {
   date: string
   floorId: string
   category: DailyEntryCategory
+  actor?: any
 }): Promise<ActionResult<DailyReportData>> {
-  const actor = await requireActiveAccount()
-  const canView = await canViewDailyReport(actor.profile.id, actor.isSiteAdmin, params.category)
+  const actor = params.actor ?? (await requireActiveAccount())
+  const canView = await canViewDailyReport(
+    actor.profile.id,
+    actor.isSiteAdmin,
+    params.category,
+    actor.permissions
+  )
 
   if (!canView) {
     return {
@@ -112,9 +135,15 @@ export async function getDailyReportAction(params: {
 export async function getAllFloorsDailyReportAction(params: {
   date: string
   category: DailyEntryCategory
+  actor?: any
 }): Promise<ActionResult<DailyReportData[]>> {
-  const actor = await requireActiveAccount()
-  const canView = await canViewDailyReport(actor.profile.id, actor.isSiteAdmin, params.category)
+  const actor = params.actor ?? (await requireActiveAccount())
+  const canView = await canViewDailyReport(
+    actor.profile.id,
+    actor.isSiteAdmin,
+    params.category,
+    actor.permissions
+  )
 
   if (!canView) {
     return {
@@ -123,8 +152,8 @@ export async function getAllFloorsDailyReportAction(params: {
     }
   }
 
-  // Get authorized floors for this user
-  const contextRes = await getAuthorizedContextAction()
+  // Get authorized floors for this user (reusing already-verified actor)
+  const contextRes = await (getAuthorizedContextAction as (a?: any, o?: any) => ReturnType<typeof getAuthorizedContextAction>)(actor, { includeAllActiveFloors: false })
   if (!contextRes.success || !contextRes.data) {
     return { success: false, error: contextRes.error || 'Failed to load authorized floors.' }
   }
@@ -152,6 +181,7 @@ export async function getDailyStockReportDataAction(params: {
   floorId?: string
   floorIds?: string[]
   categories?: DailyEntryCategory[]
+  actor?: any
 }): Promise<
   ActionResult<{
     newReports: DailyReportData[]
@@ -159,8 +189,8 @@ export async function getDailyStockReportDataAction(params: {
     idleReports: DailyReportData[]
   }>
 > {
-  const actor = await requireActiveAccount()
-  const contextRes = await getAuthorizedContextAction()
+  const actor = params.actor ?? (await requireActiveAccount())
+  const contextRes = await (getAuthorizedContextAction as (a?: any, o?: any) => ReturnType<typeof getAuthorizedContextAction>)(actor, { includeAllActiveFloors: false })
   if (!contextRes.success || !contextRes.data) {
     return { success: false, error: contextRes.error || 'Failed to load authorized floors.' }
   }
@@ -183,9 +213,9 @@ export async function getDailyStockReportDataAction(params: {
     }
   }
 
-  const canViewNew = await canViewDailyReport(actor.profile.id, actor.isSiteAdmin, 'NEW')
-  const canViewRunning = await canViewDailyReport(actor.profile.id, actor.isSiteAdmin, 'RUNNING')
-  const canViewIdle = await canViewDailyReport(actor.profile.id, actor.isSiteAdmin, 'IDLE')
+  const canViewNew = await canViewDailyReport(actor.profile.id, actor.isSiteAdmin, 'NEW', actor.permissions)
+  const canViewRunning = await canViewDailyReport(actor.profile.id, actor.isSiteAdmin, 'RUNNING', actor.permissions)
+  const canViewIdle = await canViewDailyReport(actor.profile.id, actor.isSiteAdmin, 'IDLE', actor.permissions)
 
   const authorizedCategories: DailyEntryCategory[] = []
   if (canViewNew) authorizedCategories.push('NEW')
@@ -257,13 +287,13 @@ export async function exportDailyStockExcelAction(params: {
   let filename = `Daily Stock - All Floors - ${params.date}.xlsx`
 
   if (params.floorId === 'all') {
-    const res = await getAllFloorsDailyReportAction({ date: params.date, category: params.category })
+    const res = await getAllFloorsDailyReportAction({ date: params.date, category: params.category, actor })
     if (!res.success || !res.data) {
       return { success: false, error: res.error || 'Failed to generate report' }
     }
     reports = res.data
   } else {
-    const res = await getDailyReportAction({ date: params.date, floorId: params.floorId, category: params.category })
+    const res = await getDailyReportAction({ date: params.date, floorId: params.floorId, category: params.category, actor })
     if (!res.success || !res.data) {
       return { success: false, error: res.error || 'Failed to generate report' }
     }
@@ -315,18 +345,17 @@ export async function exportClosingStockExcelAction(params: {
   const actor = await requireActiveAccount()
 
   const hasPerm =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, 'daily_report.export_stock_excel')) ||
-    (await hasPermission(actor.profile.id, 'needle.daily_report.export_stock_excel')) ||
-    (await hasPermission(actor.profile.id, 'broken.daily_report.export_stock_excel')) ||
-    (await hasPermission(actor.profile.id, 'idle.daily_report.export_stock_excel')) ||
-    (await hasPermission(actor.profile.id, 'needle.daily_report.export'))
+    (await actorHasPerm(actor, 'daily_report.export_stock_excel')) ||
+    (await actorHasPerm(actor, 'needle.daily_report.export_stock_excel')) ||
+    (await actorHasPerm(actor, 'broken.daily_report.export_stock_excel')) ||
+    (await actorHasPerm(actor, 'idle.daily_report.export_stock_excel')) ||
+    (await actorHasPerm(actor, 'needle.daily_report.export'))
 
   if (!hasPerm) {
     return { success: false, error: 'Forbidden: Stock report export permission denied.' }
   }
 
-  const stockDataRes = await getDailyStockReportDataAction({ date: params.date, floorId: params.floorId })
+  const stockDataRes = await getDailyStockReportDataAction({ date: params.date, floorId: params.floorId, actor })
   if (!stockDataRes.success || !stockDataRes.data) {
     return { success: false, error: stockDataRes.error || 'Failed to generate stock report' }
   }
@@ -398,25 +427,29 @@ export async function exportClosingStockExcelAction(params: {
 export async function canViewMonthlyReport(
   actorId: string,
   isSiteAdmin: boolean,
-  category: DailyEntryCategory
+  category: DailyEntryCategory,
+  permissions?: string[]
 ): Promise<boolean> {
   if (isSiteAdmin) return true
+
+  const checkKey = async (key: string) =>
+    Array.isArray(permissions) ? permissions.includes(key) : await hasPermission(actorId, key)
 
   switch (category) {
     case 'RUNNING':
       return (
-        (await hasPermission(actorId, 'needle.monthly_report.view')) ||
-        (await hasPermission(actorId, 'monthly_report.view'))
+        (await checkKey('needle.monthly_report.view')) ||
+        (await checkKey('monthly_report.view'))
       )
     case 'NEW':
       return (
-        (await hasPermission(actorId, 'broken.monthly_report.view')) ||
-        (await hasPermission(actorId, 'monthly_report.view'))
+        (await checkKey('broken.monthly_report.view')) ||
+        (await checkKey('monthly_report.view'))
       )
     case 'IDLE':
       return (
-        (await hasPermission(actorId, 'idle.monthly_report.view')) ||
-        (await hasPermission(actorId, 'monthly_report.view'))
+        (await checkKey('idle.monthly_report.view')) ||
+        (await checkKey('monthly_report.view'))
       )
   }
 }
@@ -426,36 +459,38 @@ export async function canViewMonthlyReport(
  */
 export async function getAuthorizedMonthlyReportCategories(
   actorId: string,
-  isSiteAdmin: boolean
+  isSiteAdmin: boolean,
+  permissions?: string[]
 ): Promise<DailyEntryCategory[]> {
   if (isSiteAdmin) {
     return ['RUNNING', 'NEW', 'IDLE']
   }
   const categories: DailyEntryCategory[] = []
-  if (await canViewMonthlyReport(actorId, isSiteAdmin, 'RUNNING')) categories.push('RUNNING')
-  if (await canViewMonthlyReport(actorId, isSiteAdmin, 'NEW')) categories.push('NEW')
-  if (await canViewMonthlyReport(actorId, isSiteAdmin, 'IDLE')) categories.push('IDLE')
+  if (await canViewMonthlyReport(actorId, isSiteAdmin, 'RUNNING', permissions)) categories.push('RUNNING')
+  if (await canViewMonthlyReport(actorId, isSiteAdmin, 'NEW', permissions)) categories.push('NEW')
+  if (await canViewMonthlyReport(actorId, isSiteAdmin, 'IDLE', permissions)) categories.push('IDLE')
   return categories
 }
 
 /**
  * Get authorized floors and categories specifically for Monthly Report.
  */
-export async function getAuthorizedMonthlyReportContextAction(): Promise<
+export async function getAuthorizedMonthlyReportContextAction(existingActor?: any): Promise<
   ActionResult<{
     floors: Floor[]
     allowedCategories: DailyEntryCategory[]
   }>
 > {
-  const actor = await requireActiveAccount()
-  const entryContextRes = await getAuthorizedContextAction()
+  const actor = existingActor || (await requireActiveAccount())
+  const entryContextRes = await (getAuthorizedContextAction as (a?: any, o?: any) => ReturnType<typeof getAuthorizedContextAction>)(actor, { includeAllActiveFloors: false })
   if (!entryContextRes.success || !entryContextRes.data) {
     return { success: false, error: entryContextRes.error || 'Failed to load authorized floors.' }
   }
 
   const allowedCategories = await getAuthorizedMonthlyReportCategories(
     actor.profile.id,
-    actor.isSiteAdmin
+    actor.isSiteAdmin,
+    actor.permissions
   )
 
   return {
@@ -474,9 +509,15 @@ export async function getMonthlyReportAction(params: {
   month: string | { year: number; month: number }
   floorId: string
   category: DailyEntryCategory
+  actor?: any
 }): Promise<ActionResult<MonthlyReportData>> {
-  const actor = await requireActiveAccount()
-  const canView = await canViewMonthlyReport(actor.profile.id, actor.isSiteAdmin, params.category)
+  const actor = params.actor ?? (await requireActiveAccount())
+  const canView = await canViewMonthlyReport(
+    actor.profile.id,
+    actor.isSiteAdmin,
+    params.category,
+    actor.permissions
+  )
 
   if (!canView) {
     return {
@@ -499,9 +540,15 @@ export async function getMonthlyReportAction(params: {
 export async function getAllFloorsMonthlyReportAction(params: {
   month: string | { year: number; month: number }
   category: DailyEntryCategory
+  actor?: any
 }): Promise<ActionResult<MonthlyReportData[]>> {
-  const actor = await requireActiveAccount()
-  const canView = await canViewMonthlyReport(actor.profile.id, actor.isSiteAdmin, params.category)
+  const actor = params.actor ?? (await requireActiveAccount())
+  const canView = await canViewMonthlyReport(
+    actor.profile.id,
+    actor.isSiteAdmin,
+    params.category,
+    actor.permissions
+  )
 
   if (!canView) {
     return {
@@ -510,7 +557,7 @@ export async function getAllFloorsMonthlyReportAction(params: {
     }
   }
 
-  const contextRes = await getAuthorizedContextAction()
+  const contextRes = await (getAuthorizedContextAction as (a?: any, o?: any) => ReturnType<typeof getAuthorizedContextAction>)(actor, { includeAllActiveFloors: false })
   if (!contextRes.success || !contextRes.data) {
     return { success: false, error: contextRes.error || 'Failed to load authorized floors.' }
   }
@@ -532,9 +579,10 @@ export async function getMonthlyStockReportDataAction(params: {
   floorId?: string
   floorIds?: string[]
   categories?: DailyEntryCategory[]
+  actor?: any
 }): Promise<ActionResult<MonthlyReportData[]>> {
-  const actor = await requireActiveAccount()
-  const contextRes = await getAuthorizedContextAction()
+  const actor = params.actor ?? (await requireActiveAccount())
+  const contextRes = await (getAuthorizedContextAction as (a?: any, o?: any) => ReturnType<typeof getAuthorizedContextAction>)(actor, { includeAllActiveFloors: false })
   if (!contextRes.success || !contextRes.data) {
     return { success: false, error: contextRes.error || 'Failed to load authorized floors.' }
   }
@@ -558,7 +606,11 @@ export async function getMonthlyStockReportDataAction(params: {
 
   let targetCategories: DailyEntryCategory[] = params.categories || ['RUNNING', 'NEW']
   if (!actor.isSiteAdmin) {
-    const allowed = await getAuthorizedMonthlyReportCategories(actor.profile.id, actor.isSiteAdmin)
+    const allowed = await getAuthorizedMonthlyReportCategories(
+      actor.profile.id,
+      actor.isSiteAdmin,
+      actor.permissions
+    )
     targetCategories = targetCategories.filter((c) => allowed.includes(c))
   }
 
@@ -604,13 +656,13 @@ export async function exportMonthlyStockExcelAction(params: {
   let filename = `Monthly Stock - All Floors - ${monthStr}.xlsx`
 
   if (params.floorId === 'all') {
-    const res = await getAllFloorsMonthlyReportAction({ month: params.month, category: params.category })
+    const res = await getAllFloorsMonthlyReportAction({ month: params.month, category: params.category, actor })
     if (!res.success || !res.data) {
       return { success: false, error: res.error || 'Failed to generate report' }
     }
     reports = res.data
   } else {
-    const res = await getMonthlyReportAction({ month: params.month, floorId: params.floorId, category: params.category })
+    const res = await getMonthlyReportAction({ month: params.month, floorId: params.floorId, category: params.category, actor })
     if (!res.success || !res.data) {
       return { success: false, error: res.error || 'Failed to generate report' }
     }

@@ -1,5 +1,5 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission, hasPermission } from '@/lib/permissions'
+import { requireActorPermission, actorHasPermission } from '@/lib/permissions'
 import { getSystemSettingsAction } from '@/app/actions/system-settings'
 import { loadOrganogramData } from '@/lib/organogram/server'
 import { getDigitalDisplaySettings } from '@/lib/digital-display/display-data-service'
@@ -13,10 +13,10 @@ export const metadata: Metadata = {
 export default async function SystemSettingsPage() {
   const user = await requireActiveAccount()
   if (!user.isSiteAdmin) {
-    await requirePermission(user.profile.id, 'admin.settings.view')
+    await requireActorPermission(user, 'admin.settings.view')
   }
 
-  const canEdit = user.isSiteAdmin || (await hasPermission(user.profile.id, 'admin.settings.edit'))
+  const canEdit = user.isSiteAdmin || (await actorHasPermission(user, 'admin.settings.edit'))
   const [res, organogramData, digitalDisplaySettings] = await Promise.all([
     getSystemSettingsAction(),
     loadOrganogramData({ includeRoles: true }),

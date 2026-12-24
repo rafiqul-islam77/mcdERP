@@ -1,5 +1,5 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { getAuthorizedDailyReportContextAction } from '@/app/actions/reports'
 import { DailyReportClient } from '@/components/reports/daily-report-client'
 import { Metadata } from 'next'
@@ -12,10 +12,10 @@ export const metadata: Metadata = {
 export default async function NewNeedleDailyReportPage() {
   const user = await requireActiveAccount()
   if (!user.isSiteAdmin) {
-    await requirePermission(user.profile.id, 'broken.daily_report.view')
+    await requireActorPermission(user, 'broken.daily_report.view')
   }
 
-  const contextRes = await getAuthorizedDailyReportContextAction()
+  const contextRes = await getAuthorizedDailyReportContextAction(user)
   const floors = contextRes.success && contextRes.data ? contextRes.data.floors : []
   const allowedCategories: DailyEntryCategory[] =
     contextRes.success && contextRes.data ? contextRes.data.allowedCategories : ['NEW']

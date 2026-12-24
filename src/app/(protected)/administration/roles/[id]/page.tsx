@@ -1,5 +1,5 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission, hasPermission } from '@/lib/permissions'
+import { requireActorPermission, actorHasPermission } from '@/lib/permissions'
 import { getAdminClient } from '@/lib/supabase/admin'
 import { notFound } from 'next/navigation'
 import { RoleEditor } from '@/components/admin/role-editor'
@@ -11,7 +11,7 @@ export default async function RoleMatrixPage({
   params: Promise<{ id: string }>
 }) {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'admin.roles.view')
+  await requireActorPermission(user, 'admin.roles.view')
 
   const { id } = await params
   const admin = getAdminClient()
@@ -42,7 +42,7 @@ export default async function RoleMatrixPage({
     }
   }
 
-  const canEdit = await hasPermission(user.profile.id, 'admin.roles.edit')
+  const canEdit = await actorHasPermission(user, 'admin.roles.edit')
 
   return (
     <RoleEditor

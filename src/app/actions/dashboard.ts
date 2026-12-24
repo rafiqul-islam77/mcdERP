@@ -1,7 +1,7 @@
 'use server'
 
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { getAuthorizedContextAction } from '@/app/actions/daily-entry'
 import {
   getDashboardData,
@@ -27,10 +27,10 @@ export async function getDashboardDataAction(
 ): Promise<ActionResult<DashboardData>> {
   try {
     const actor = await requireActiveAccount()
-    await requirePermission(actor.profile.id, 'dashboard.view')
+    await requireActorPermission(actor, 'dashboard.view')
 
-    // Retrieve authoritative context for current user
-    const contextRes = await getAuthorizedContextAction()
+    // Retrieve authoritative context for current user (Dashboard does not require all active floors)
+    const contextRes = await getAuthorizedContextAction(actor, { includeAllActiveFloors: false })
     if (!contextRes.success || !contextRes.data) {
       return {
         success: false,
@@ -67,7 +67,7 @@ export async function getDashboardDataAction(
 export async function getDashboardFacilityKpisAction(): Promise<ActionResult<FacilityKPIData>> {
   try {
     const actor = await requireActiveAccount()
-    await requirePermission(actor.profile.id, 'dashboard.view')
+    await requireActorPermission(actor, 'dashboard.view')
 
     const facilityKpis = await getDashboardFacilitySettings()
     return {

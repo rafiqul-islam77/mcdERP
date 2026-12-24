@@ -1,10 +1,10 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { ModulePlaceholder } from '@/components/layout/module-placeholder'
 
 export default async function BrokenNeedleDailyReportPage() {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'broken.daily_report.view')
+  await requireActorPermission(user, 'broken.daily_report.view')
 
   return (
     <ModulePlaceholder

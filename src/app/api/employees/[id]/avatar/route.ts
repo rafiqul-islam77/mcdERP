@@ -147,6 +147,14 @@ async function authorizeAvatarAccess(targetUserId: string, mode: 'read' | 'write
     }
   }
 
+  const hasActorPerm = (key: string): Promise<boolean> => {
+    if (actor.isSiteAdmin) return Promise.resolve(true)
+    if (Array.isArray(actor.permissions)) {
+      return Promise.resolve(actor.permissions.includes(key))
+    }
+    return hasPermission(actor.profile.id, key)
+  }
+
   const isSelf = actor.profile.id === targetUserId
   let hasAdminUsersView = false
   if (!isSelf) {
@@ -154,10 +162,10 @@ async function authorizeAvatarAccess(targetUserId: string, mode: 'read' | 'write
       hasAdminUsersView = true
     } else if (mode === 'read') {
       const [canViewUsers, canViewOrganogram, canViewSettings, canViewDisplay] = await Promise.all([
-        hasPermission(actor.profile.id, PERMISSIONS.ADMIN.USERS.VIEW),
-        hasPermission(actor.profile.id, PERMISSIONS.ORGANOGRAM.VIEW),
-        hasPermission(actor.profile.id, PERMISSIONS.ADMIN.SETTINGS.VIEW),
-        hasPermission(actor.profile.id, PERMISSIONS.DIGITAL_DISPLAY.VIEW),
+        hasActorPerm(PERMISSIONS.ADMIN.USERS.VIEW),
+        hasActorPerm(PERMISSIONS.ORGANOGRAM.VIEW),
+        hasActorPerm(PERMISSIONS.ADMIN.SETTINGS.VIEW),
+        hasActorPerm(PERMISSIONS.DIGITAL_DISPLAY.VIEW),
       ])
       hasAdminUsersView = canViewUsers
       if (!canViewUsers && !canViewOrganogram && !canViewSettings && !canViewDisplay) {
@@ -172,7 +180,7 @@ async function authorizeAvatarAccess(targetUserId: string, mode: 'read' | 'write
         }
       }
     } else {
-      const permitted = await hasPermission(actor.profile.id, PERMISSIONS.ADMIN.USERS.EDIT)
+      const permitted = await hasActorPerm(PERMISSIONS.ADMIN.USERS.EDIT)
       if (!permitted) {
         return {
           errorResponse: NextResponse.json(

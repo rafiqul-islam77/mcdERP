@@ -1,5 +1,5 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission, hasPermission } from '@/lib/permissions'
+import { requireActorPermission, actorHasPermission } from '@/lib/permissions'
 import { getAdminClient } from '@/lib/supabase/admin'
 import Link from 'next/link'
 import { Plus, Shield, ShieldCheck, Edit2, Users } from 'lucide-react'
@@ -8,7 +8,7 @@ import type { Role } from '@/types'
 
 export default async function RolesPage() {
   const user = await requireActiveAccount()
-  await requirePermission(user.profile.id, 'admin.roles.view')
+  await requireActorPermission(user, 'admin.roles.view')
 
   const admin = getAdminClient()
 
@@ -32,8 +32,8 @@ export default async function RolesPage() {
   }
 
   const [canCreate, canEdit] = await Promise.all([
-    hasPermission(user.profile.id, 'admin.roles.create'),
-    hasPermission(user.profile.id, 'admin.roles.edit'),
+    actorHasPermission(user, 'admin.roles.create'),
+    actorHasPermission(user, 'admin.roles.edit'),
   ])
 
   return (

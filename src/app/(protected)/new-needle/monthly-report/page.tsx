@@ -1,5 +1,5 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { getAuthorizedMonthlyReportContextAction } from '@/app/actions/reports'
 import { MonthlyReportClient } from '@/components/reports/monthly-report-client'
 import { Metadata } from 'next'
@@ -12,10 +12,10 @@ export const metadata: Metadata = {
 export default async function NewNeedleMonthlyReportPage() {
   const user = await requireActiveAccount()
   if (!user.isSiteAdmin) {
-    await requirePermission(user.profile.id, 'broken.monthly_report.view')
+    await requireActorPermission(user, 'broken.monthly_report.view')
   }
 
-  const contextRes = await getAuthorizedMonthlyReportContextAction()
+  const contextRes = await getAuthorizedMonthlyReportContextAction(user)
   const floors = contextRes.success && contextRes.data ? contextRes.data.floors : []
   const allowedCategories: DailyEntryCategory[] =
     contextRes.success && contextRes.data ? contextRes.data.allowedCategories : ['NEW']

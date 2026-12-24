@@ -19,12 +19,12 @@ export default async function NeedleDailyEntryPage({ searchParams }: PageProps) 
   const resolvedParams = searchParams ? await searchParams : undefined
   const rawCat = resolvedParams?.category?.toUpperCase()
 
-  const contextRes = await getAuthorizedContextAction()
+  const contextRes = await getAuthorizedContextAction(user)
   if (!contextRes.success || !contextRes.data) {
     redirect('/unauthorized')
   }
 
-  const { allowedCategories, floors } = contextRes.data
+  const { allowedCategories, floors, allActiveFloors } = contextRes.data
   if (allowedCategories.length === 0) {
     redirect('/unauthorized')
   }
@@ -45,6 +45,7 @@ export default async function NeedleDailyEntryPage({ searchParams }: PageProps) 
       defaultCategory={selectedCategory}
       initialAllowedCategories={allowedCategories}
       initialFloors={floors}
+      initialAllActiveFloors={allActiveFloors}
       user={user}
     />
   )

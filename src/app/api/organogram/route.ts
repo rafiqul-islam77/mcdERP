@@ -7,6 +7,17 @@ import { buildDigitalDisplayOrganogramView } from '@/lib/organogram/display-view
 
 export const dynamic = 'force-dynamic'
 
+function actorHasPerm(
+  actor: { isSiteAdmin: boolean; profile: { id: string }; permissions?: string[] },
+  key: string
+): Promise<boolean> {
+  if (actor.isSiteAdmin) return Promise.resolve(true)
+  if (Array.isArray(actor.permissions)) {
+    return Promise.resolve(actor.permissions.includes(key))
+  }
+  return hasPermission(actor.profile.id, key)
+}
+
 /**
  * Returns role-hierarchy Organogram data for authorized viewers.
  * - Default (scope=full): requires organogram.view (or Site Admin), returns full OrganogramPagePayload.
@@ -23,11 +34,9 @@ export async function GET(request: NextRequest) {
   const scope = scopeParam === 'display' ? 'display' : 'full'
 
   const [canViewOrganogram, canViewDisplay] = await Promise.all([
-    actor.isSiteAdmin
-      ? Promise.resolve(true)
-      : hasPermission(actor.profile.id, PERMISSIONS.ORGANOGRAM.VIEW),
-    scope === 'display' && !actor.isSiteAdmin
-      ? hasPermission(actor.profile.id, PERMISSIONS.DIGITAL_DISPLAY.VIEW)
+    actorHasPerm(actor, PERMISSIONS.ORGANOGRAM.VIEW),
+    scope === 'display'
+      ? actorHasPerm(actor, PERMISSIONS.DIGITAL_DISPLAY.VIEW)
       : Promise.resolve(false),
   ])
 

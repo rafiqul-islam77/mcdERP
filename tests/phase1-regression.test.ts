@@ -249,7 +249,13 @@ test('Phase 1 security and schema remediation structural guarantees hold', () =>
   const dailyEntrySrc = fs.readFileSync(path.join(ROOT, 'src/app/actions/daily-entry.ts'), 'utf8')
   assert.equal(/\bneedle_floor_assignments\b/.test(dailyEntrySrc), false, 'Legacy needle_floor_assignments must not remain')
   assert.equal(/\bneedle_idle_floor_assignments\b/.test(dailyEntrySrc), false, 'Legacy needle_idle_floor_assignments must not remain')
-  assert.equal(dailyEntrySrc.includes("updateSheetRequisitionNoAction") && dailyEntrySrc.includes("canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)"), true)
+  assert.equal(
+    dailyEntrySrc.includes('updateSheetRequisitionNoAction') &&
+      dailyEntrySrc.includes('updateRowRequisitionNoAction') &&
+      (dailyEntrySrc.includes('canAccessCategory(actor, params.category)') ||
+        dailyEntrySrc.includes('canAccessCategory(actor.profile.id, actor.isSiteAdmin, params.category)')),
+    true
+  )
 
   const dailyRepSvc = fs.readFileSync(path.join(ROOT, 'src/lib/reports/daily-report-service.ts'), 'utf8')
   const monthlyRepSvc = fs.readFileSync(path.join(ROOT, 'src/lib/reports/monthly-report-service.ts'), 'utf8')

@@ -78,6 +78,7 @@ interface DailyEntryShellProps {
   defaultCategory: DailyEntryCategory
   initialAllowedCategories?: DailyEntryCategory[]
   initialFloors?: Floor[]
+  initialAllActiveFloors?: Floor[]
   user: CurrentUser
 }
 
@@ -85,6 +86,7 @@ export function DailyEntryShell({
   defaultCategory,
   initialAllowedCategories,
   initialFloors,
+  initialAllActiveFloors,
   user,
 }: DailyEntryShellProps) {
   const { toast } = useToast()
@@ -112,7 +114,9 @@ export function DailyEntryShell({
   const [allowedCategories, setAllowedCategories] = React.useState<DailyEntryCategory[]>(
     initialAllowedCategories || [defaultCategory]
   )
-  const [allActiveFloors, setAllActiveFloors] = React.useState<Floor[]>(initialFloors || [])
+  const [allActiveFloors, setAllActiveFloors] = React.useState<Floor[]>(
+    initialAllActiveFloors ?? initialFloors ?? []
+  )
 
   const authorizedFloorsRef = React.useRef<Floor[]>([])
   const allowedCategoriesRef = React.useRef<DailyEntryCategory[]>([])
@@ -236,8 +240,40 @@ export function DailyEntryShell({
         }
       } catch {}
 
-      // 2. Fetch fresh context online if network is available
+      // 2. Fetch fresh context online if network is available and SSR did not supply complete context
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return
+      }
+
+      const hasCompleteSsrContext =
+        Array.isArray(initialFloors) &&
+        Array.isArray(initialAllowedCategories) &&
+        Array.isArray(initialAllActiveFloors)
+
+      if (hasCompleteSsrContext) {
+        // Sync state from authoritative SSR props (handles account/context updates cleanly)
+        setAuthorizedFloors(initialFloors)
+        setAllowedCategories(initialAllowedCategories)
+        setAllActiveFloors(initialAllActiveFloors)
+        if (initialFloors.length > 0) {
+          setFloorId((prev) =>
+            prev && initialFloors.some((f) => f.id === prev) ? prev : initialFloors[0].id
+          )
+        }
+        if (initialAllowedCategories.length > 0) {
+          setCategory((prev) =>
+            initialAllowedCategories.includes(prev) ? prev : initialAllowedCategories[0]
+          )
+        }
+
+        // Preserve existing background needle master catalog synchronization behavior unchanged
+        getAuthorizedNeedleMasterCacheAction()
+          .then((masterRes) => {
+            if (masterRes.success && masterRes.data) {
+              saveAuthorizedMasterCatalogToCache(masterRes.data).catch(() => {})
+            }
+          })
+          .catch(() => {})
         return
       }
 
@@ -295,7 +331,7 @@ export function DailyEntryShell({
     return () => {
       isMounted = false
     }
-  }, [defaultCategory, toast, user?.profile?.id])
+  }, [defaultCategory, toast, user?.profile?.id, initialFloors, initialAllowedCategories, initialAllActiveFloors])
 
   // Helper to refresh queue counts
   const refreshQueueCounts = React.useCallback(async () => {

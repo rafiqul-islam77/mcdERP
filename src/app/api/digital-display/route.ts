@@ -6,6 +6,17 @@ import { loadDigitalDisplayData } from '@/lib/digital-display/display-data-servi
 
 export const dynamic = 'force-dynamic'
 
+function actorHasPerm(
+  actor: { isSiteAdmin: boolean; profile: { id: string }; permissions?: string[] },
+  key: string
+): Promise<boolean> {
+  if (actor.isSiteAdmin) return Promise.resolve(true)
+  if (Array.isArray(actor.permissions)) {
+    return Promise.resolve(actor.permissions.includes(key))
+  }
+  return hasPermission(actor.profile.id, key)
+}
+
 /**
  * Read-only Digital Display Board endpoint for periodic reconciliation & Realtime updates.
  * Strictly requires an active session and digital_display.view (or Site Admin).
@@ -19,9 +30,7 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  const canView =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, PERMISSIONS.DIGITAL_DISPLAY.VIEW))
+  const canView = await actorHasPerm(actor, PERMISSIONS.DIGITAL_DISPLAY.VIEW)
 
   if (!canView) {
     return NextResponse.json(

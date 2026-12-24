@@ -1,5 +1,5 @@
 import { requireActiveAccount } from '@/lib/auth'
-import { hasPermission } from '@/lib/permissions'
+import { actorHasPermission } from '@/lib/permissions'
 import { NeedleTable } from '@/components/needle/needle-table'
 import { redirect } from 'next/navigation'
 import { Metadata } from 'next'
@@ -12,25 +12,18 @@ export const metadata: Metadata = {
 export default async function IdleNeedlePage() {
   const actor = await requireActiveAccount()
 
-  const canView =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, 'needle_management.ideal_needle.view'))
+  const [canView, canCreate, canEdit, canDelete] = actor.isSiteAdmin
+    ? [true, true, true, true]
+    : await Promise.all([
+        actorHasPermission(actor, 'needle_management.ideal_needle.view'),
+        actorHasPermission(actor, 'needle_management.ideal_needle.create'),
+        actorHasPermission(actor, 'needle_management.ideal_needle.edit'),
+        actorHasPermission(actor, 'needle_management.ideal_needle.delete'),
+      ])
 
   if (!canView) {
     redirect('/unauthorized')
   }
-
-  const canCreate =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, 'needle_management.ideal_needle.create'))
-
-  const canEdit =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, 'needle_management.ideal_needle.edit'))
-
-  const canDelete =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, 'needle_management.ideal_needle.delete'))
 
   return (
     <div className="p-4 sm:p-6 space-y-6 max-w-full">

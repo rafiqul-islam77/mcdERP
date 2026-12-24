@@ -2,7 +2,7 @@
 
 import { getAdminClient } from '@/lib/supabase/admin'
 import { requireActiveAccount } from '@/lib/auth'
-import { requirePermission } from '@/lib/permissions'
+import { requireActorPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
 import { DesignationSchema } from '@/lib/validation/schemas'
 import { revalidatePath } from 'next/cache'
@@ -10,7 +10,7 @@ import type { ActionResult } from '@/types'
 
 export async function createDesignationAction(formData: FormData): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.designations.create')
+  await requireActorPermission(actor, 'admin.designations.create')
 
   const parsed = DesignationSchema.safeParse({
     code: formData.get('code'),
@@ -71,7 +71,7 @@ export async function createDesignationAction(formData: FormData): Promise<Actio
 
 export async function updateDesignationAction(id: string, formData: FormData): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.designations.edit')
+  await requireActorPermission(actor, 'admin.designations.edit')
 
   const parsed = DesignationSchema.safeParse({
     code: formData.get('code'),
@@ -126,7 +126,7 @@ export async function updateDesignationAction(id: string, formData: FormData): P
 
 export async function toggleDesignationActiveAction(id: string, active: boolean): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  await requirePermission(actor.profile.id, 'admin.designations.edit')
+  await requireActorPermission(actor, 'admin.designations.edit')
 
   const admin = getAdminClient()
   const { error } = await admin

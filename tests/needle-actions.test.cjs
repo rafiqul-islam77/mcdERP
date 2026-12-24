@@ -44,6 +44,7 @@ function setup({cap=100,missing=false,empty=false,fail=false,denied=false}={}) {
   }
   const actions=moduleFrom('src/app/actions/needle.ts',{
     '@/lib/supabase/admin':{getAdminClient:()=>admin},
+    '@/lib/supabase/pagination':moduleFrom('src/lib/supabase/pagination.ts'),
     '@/lib/auth':{requireActiveAccount:async()=>({isSiteAdmin:!denied,profile:{id:'actor'}})},
     '@/lib/permissions':{hasPermission:async()=>false},
     '@/lib/audit':{createAuditLog:async()=>{}},

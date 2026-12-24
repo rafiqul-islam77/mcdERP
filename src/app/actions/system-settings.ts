@@ -151,12 +151,23 @@ const DEFAULT_SETTINGS: SystemSetting[] = [
   },
 ]
 
+async function actorHasPerm(
+  actor: { isSiteAdmin: boolean; profile: { id: string }; permissions?: string[] },
+  key: string
+): Promise<boolean> {
+  if (actor.isSiteAdmin) return true
+  if (Array.isArray(actor.permissions)) {
+    return actor.permissions.includes(key)
+  }
+  return hasPermission(actor.profile.id, key)
+}
+
 /**
  * Fetch all system settings. Protected by admin.settings.view or site admin.
  */
 export async function getSystemSettingsAction(): Promise<ActionResult<SystemSetting[]>> {
   const actor = await requireActiveAccount()
-  const canView = actor.isSiteAdmin || (await hasPermission(actor.profile.id, 'admin.settings.view'))
+  const canView = await actorHasPerm(actor, 'admin.settings.view')
 
   if (!canView) {
     return { success: false, error: 'Unauthorized: You do not have permission to view system settings.' }
@@ -402,7 +413,7 @@ export async function updateSystemSettingsAction(
   updates: { setting_key: string; setting_value: string }[]
 ): Promise<ActionResult> {
   const actor = await requireActiveAccount()
-  const canEdit = actor.isSiteAdmin || (await hasPermission(actor.profile.id, 'admin.settings.edit'))
+  const canEdit = await actorHasPerm(actor, 'admin.settings.edit')
 
   if (!canEdit) {
     return { success: false, error: 'Unauthorized: You do not have permission to modify system settings.' }
@@ -591,10 +602,11 @@ export async function getOrganogramPreviewDataAction(input: {
   hierarchy: OrganogramRoleNodeConfig[]
 }): Promise<ActionResult<OrganogramPagePayload>> {
   const actor = await requireActiveAccount()
-  const canView =
-    actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, 'admin.settings.view')) ||
-    (await hasPermission(actor.profile.id, 'admin.settings.edit'))
+  const [canSettingsView, canSettingsEdit] = await Promise.all([
+    actorHasPerm(actor, 'admin.settings.view'),
+    actorHasPerm(actor, 'admin.settings.edit'),
+  ])
+  const canView = canSettingsView || canSettingsEdit
 
   if (!canView) {
     return { success: false, error: 'Unauthorized: System Settings access required to preview.' }
@@ -683,7 +695,7 @@ export async function saveOrganogramSettingsAction(input: {
   }>
 > {
   const actor = await requireActiveAccount()
-  const canEdit = actor.isSiteAdmin || (await hasPermission(actor.profile.id, 'admin.settings.edit'))
+  const canEdit = await actorHasPerm(actor, 'admin.settings.edit')
 
   if (!canEdit) {
     return {
@@ -845,7 +857,7 @@ export async function saveDigitalDisplaySettingsAction(
   input: DigitalDisplaySettings
 ): Promise<ActionResult<DigitalDisplaySettings>> {
   const actor = await requireActiveAccount()
-  const canEdit = actor.isSiteAdmin || (await hasPermission(actor.profile.id, 'admin.settings.edit'))
+  const canEdit = await actorHasPerm(actor, 'admin.settings.edit')
 
   if (!canEdit) {
     return {

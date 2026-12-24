@@ -521,9 +521,12 @@ export async function loadDigitalDisplayData(
   const admin = getAdminClient()
   const settings = await getDigitalDisplaySettings()
   const { date, month, year, monthLabel } = getDhakaBusinessDateParts()
+  const actorPermissions = (actor as { permissions?: string[] }).permissions
   const canControlDisplay =
     actor.isSiteAdmin ||
-    (await hasPermission(actor.profile.id, PERMISSIONS.ADMIN.SETTINGS.VIEW))
+    (Array.isArray(actorPermissions)
+      ? actorPermissions.includes(PERMISSIONS.ADMIN.SETTINGS.VIEW)
+      : await hasPermission(actor.profile.id, PERMISSIONS.ADMIN.SETTINGS.VIEW))
 
   if (!settings.enabled) {
     return {
