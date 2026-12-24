@@ -1,0 +1,78 @@
+plugins {
+    id 'com.android.application'
+}
+
+def resolvedVersionCode = project.hasProperty('versionCode')
+        ? project.property('versionCode').toString().toInteger()
+        : 1
+
+def resolvedVersionName = project.hasProperty('versionName')
+        ? project.property('versionName').toString()
+        : '1.0.0'
+
+def hasReleaseSigning = [
+    System.getenv('ANDROID_KEYSTORE_PATH'),
+    System.getenv('ANDROID_KEYSTORE_PASSWORD'),
+    System.getenv('ANDROID_KEY_ALIAS'),
+    System.getenv('ANDROID_KEY_PASSWORD'),
+].every { it != null && !it.trim().isEmpty() }
+
+android {
+    namespace 'com.gms.mcderp'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.gms.mcderp'
+        minSdk 23
+        targetSdk 35
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
+
+        resValue 'string', 'appName', 'GMS MCD ERP'
+        resValue 'string', 'launcherName', 'MCD ERP'
+        resValue 'string', 'hostName', 'gms-mcd.vercel.app'
+        resValue 'string', 'launchUrl', 'https://gms-mcd.vercel.app/'
+        resValue 'string', 'providerAuthority', 'com.gms.mcderp.fileprovider'
+        resValue 'integer', 'splashScreenFadeOutDuration', '300'
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile file(System.getenv('ANDROID_KEYSTORE_PATH'))
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            minifyEnabled false
+            debuggable true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds true
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}
