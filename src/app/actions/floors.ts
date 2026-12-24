@@ -6,6 +6,7 @@ import { requireActorPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
 import { FloorSchema } from '@/lib/validation/schemas'
 import { revalidatePath } from 'next/cache'
+import { REF_CACHE_TAGS, revalidateReferenceTags } from '@/lib/cache/reference-cache'
 import type { ActionResult } from '@/types'
 
 export async function createFloorAction(formData: FormData): Promise<ActionResult> {
@@ -68,6 +69,7 @@ export async function createFloorAction(formData: FormData): Promise<ActionResul
     newData: { code, name, floor_location_id, description, active, sort_order },
   })
 
+  revalidateReferenceTags([REF_CACHE_TAGS.FLOORS])
   revalidatePath('/location-management/floors')
   revalidatePath('/administration/floors')
   return { success: true }
@@ -126,6 +128,7 @@ export async function updateFloorAction(floorId: string, formData: FormData): Pr
     newData: parsed.data,
   })
 
+  revalidateReferenceTags([REF_CACHE_TAGS.FLOORS])
   revalidatePath('/location-management/floors')
   revalidatePath('/administration/floors')
   return { success: true }
@@ -153,6 +156,7 @@ export async function toggleFloorActiveAction(floorId: string, active: boolean):
     metadata: { active },
   })
 
+  revalidateReferenceTags([REF_CACHE_TAGS.FLOORS])
   revalidatePath('/location-management/floors')
   revalidatePath('/administration/floors')
   return { success: true }

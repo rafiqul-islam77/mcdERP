@@ -9,7 +9,7 @@ export const ANALYTICS_CACHE_DB_VERSION = 1
 export const DASHBOARD_SNAPSHOTS_STORE = 'dashboard_snapshots'
 export const ORGANOGRAM_SNAPSHOTS_STORE = 'organogram_snapshots'
 
-export const DASHBOARD_CACHE_SCHEMA_VERSION = 1
+export const DASHBOARD_CACHE_SCHEMA_VERSION = 2
 export const ORGANOGRAM_CACHE_SCHEMA_VERSION = 1
 export const MAX_DASHBOARD_CACHE_ENTRIES = 25
 

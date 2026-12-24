@@ -6,6 +6,7 @@ import { requireActorPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
 import { FloorLocationSchema } from '@/lib/validation/schemas'
 import { revalidatePath } from 'next/cache'
+import { REF_CACHE_TAGS, revalidateReferenceTags } from '@/lib/cache/reference-cache'
 import type { ActionResult } from '@/types'
 
 export async function createFloorLocationAction(formData: FormData): Promise<ActionResult> {
@@ -66,6 +67,7 @@ export async function createFloorLocationAction(formData: FormData): Promise<Act
     newData: { code, name, description, active, sort_order },
   })
 
+  revalidateReferenceTags([REF_CACHE_TAGS.FLOOR_LOCATIONS, REF_CACHE_TAGS.FLOORS])
   revalidatePath('/location-management/floor-locations')
   revalidatePath('/location-management/floors')
   return { success: true }
@@ -122,6 +124,7 @@ export async function updateFloorLocationAction(locationId: string, formData: Fo
     newData: parsed.data,
   })
 
+  revalidateReferenceTags([REF_CACHE_TAGS.FLOOR_LOCATIONS, REF_CACHE_TAGS.FLOORS])
   revalidatePath('/location-management/floor-locations')
   revalidatePath('/location-management/floors')
   return { success: true }
@@ -149,6 +152,7 @@ export async function toggleFloorLocationActiveAction(locationId: string, active
     metadata: { active },
   })
 
+  revalidateReferenceTags([REF_CACHE_TAGS.FLOOR_LOCATIONS, REF_CACHE_TAGS.FLOORS])
   revalidatePath('/location-management/floor-locations')
   revalidatePath('/location-management/floors')
   return { success: true }

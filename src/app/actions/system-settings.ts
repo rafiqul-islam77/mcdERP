@@ -6,6 +6,11 @@ import { hasPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
 import { revalidatePath } from 'next/cache'
 import {
+  PUBLIC_SETTING_KEYS_ALLOWLIST,
+  REF_CACHE_TAGS,
+  revalidateReferenceTags,
+} from '@/lib/cache/reference-cache'
+import {
   buildOrganogramTree,
   DEFAULT_ORGANOGRAM_GENERAL_SETTINGS,
   extractOrganogramGeneralSettings,
@@ -536,6 +541,9 @@ export async function updateSystemSettingsAction(
       }
     }
 
+    if (updates.some((u) => PUBLIC_SETTING_KEYS_ALLOWLIST.includes(u.setting_key))) {
+      revalidateReferenceTags([REF_CACHE_TAGS.SETTINGS_PUBLIC])
+    }
     revalidatePath('/administration/system-settings')
     revalidatePath('/dashboard')
     return { success: true, message: 'Settings saved successfully.' }
@@ -952,6 +960,7 @@ export async function saveDigitalDisplaySettingsAction(
       },
     })
 
+    revalidateReferenceTags([REF_CACHE_TAGS.SETTINGS_PUBLIC])
     revalidatePath('/administration/system-settings')
     revalidatePath('/digital-display')
 

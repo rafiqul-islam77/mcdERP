@@ -6,6 +6,7 @@ import { hasPermission } from '@/lib/permissions'
 import { createAuditLog } from '@/lib/audit'
 import { NeedleItemSchema } from '@/lib/validation/schemas'
 import { revalidatePath } from 'next/cache'
+import { REF_CACHE_TAGS, revalidateReferenceTags } from '@/lib/cache/reference-cache'
 import type { ActionResult, NeedleGroup, NeedleRowItem, Floor } from '@/types'
 import { getNeedleCatalog } from '@/lib/needles/catalogs'
 import { fetchAllRowsPaginated as sharedFetchAllRowsPaginated } from '@/lib/supabase/pagination'
@@ -380,6 +381,12 @@ export async function toggleNeedleFloorAction(params: {
       oldData: !checked ? { needle_item_id: item_id, floor_id, needle_group, entry_type } : null,
     })
 
+    revalidateReferenceTags([
+      needle_group === 'ideal_needle'
+        ? REF_CACHE_TAGS.ASSIGNMENTS_IDLE
+        : REF_CACHE_TAGS.ASSIGNMENTS_NORMAL,
+    ])
+
     // Fetch updated floor assignments for this item and entry_type
     const query = admin.from(catalog.assignments).select('floor_id').eq('needle_item_id', item_id)
     if (needle_group === 'needle') {
@@ -517,6 +524,12 @@ export async function bulkSetNeedleFloorsAction(params: {
       newData: { needle_item_id: item_id, floor_ids: distinctIds, needle_group, entry_type },
     })
 
+    revalidateReferenceTags([
+      needle_group === 'ideal_needle'
+        ? REF_CACHE_TAGS.ASSIGNMENTS_IDLE
+        : REF_CACHE_TAGS.ASSIGNMENTS_NORMAL,
+    ])
+
     return {
       success: true,
       data: { floor_ids: distinctIds, entry_type },
@@ -623,6 +636,12 @@ export async function inlineUpdateNeedleCellAction(params: {
       newData: { [field]: formattedVal },
       metadata: { field, value: formattedVal, needle_group },
     })
+
+    revalidateReferenceTags([
+      needle_group === 'ideal_needle'
+        ? REF_CACHE_TAGS.NEEDLES_IDLE
+        : REF_CACHE_TAGS.NEEDLES_NORMAL,
+    ])
 
     return {
       success: true,
@@ -788,6 +807,12 @@ export async function createNeedleAction(payload: {
       needle_group,
     }
 
+    revalidateReferenceTags(
+      needle_group === 'ideal_needle'
+        ? [REF_CACHE_TAGS.NEEDLES_IDLE, REF_CACHE_TAGS.ASSIGNMENTS_IDLE]
+        : [REF_CACHE_TAGS.NEEDLES_NORMAL, REF_CACHE_TAGS.ASSIGNMENTS_NORMAL]
+    )
+
     revalidatePath(
       needle_group === 'ideal_needle'
         ? '/needle-management/idle-needle'
@@ -846,6 +871,12 @@ export async function deleteNeedleAction(params: {
       entityId: item_id,
       oldData: { item_id, needle_group },
     })
+
+    revalidateReferenceTags(
+      needle_group === 'ideal_needle'
+        ? [REF_CACHE_TAGS.NEEDLES_IDLE, REF_CACHE_TAGS.ASSIGNMENTS_IDLE]
+        : [REF_CACHE_TAGS.NEEDLES_NORMAL, REF_CACHE_TAGS.ASSIGNMENTS_NORMAL]
+    )
 
     revalidatePath(
       needle_group === 'ideal_needle'
