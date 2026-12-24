@@ -27,6 +27,7 @@ import {
   setActiveAnalyticsCacheUser,
   writeDashboardCache,
 } from '@/lib/offline/phase3-cache-db'
+import { writeAuthorizedFloorsSnapshot } from '@/lib/offline/local-data/reference-data'
 import type {
   DashboardData,
   DashboardFilters,
@@ -152,6 +153,12 @@ export function DashboardClient({
       window.removeEventListener('offline', syncOnlineStatus)
     }
   }, [])
+
+  // Passive Phase 10 write-through of already-authorized SSR floors (0 network requests)
+  React.useEffect(() => {
+    if (!userId || initialFloors.length === 0) return
+    void writeAuthorizedFloorsSnapshot({ userId, floors: initialFloors })
+  }, [userId, initialFloors])
 
   // Local IndexedDB hydration only when user opens Dashboard or changes filters (0 network requests)
   React.useEffect(() => {

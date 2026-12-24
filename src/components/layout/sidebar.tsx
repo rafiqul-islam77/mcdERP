@@ -23,6 +23,7 @@ import type { CurrentUser } from '@/types'
 import { logoutAction } from '@/app/actions/auth'
 import { AppLogo } from '@/components/common/AppLogo'
 import { clearAnalyticsCache } from '@/lib/offline/phase3-cache-db'
+import { clearUserReferenceDataOnSignOut } from '@/lib/offline/local-data/reference-data'
 import { clearHeartbeatMeta } from '@/lib/refresh/policies'
 import { removeAllBrowserRealtimeChannels } from '@/lib/supabase/client'
 
@@ -390,6 +391,7 @@ export function Sidebar({
             onSubmit={() => {
               clearHeartbeatMeta(user.id)
               void clearAnalyticsCache()
+              void clearUserReferenceDataOnSignOut()
               void removeAllBrowserRealtimeChannels()
             }}
           >
