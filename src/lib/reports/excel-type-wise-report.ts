@@ -84,9 +84,11 @@ export function aggregateTypeWiseRows(reports: DailyReportData[]): TypeWiseAggre
   const sortByCode = (a: TypeWiseReportRow, b: TypeWiseReportRow) =>
     a.item_code.localeCompare(b.item_code, undefined, { numeric: true, sensitivity: 'base' })
 
+  const hasMovement = (row: TypeWiseReportRow) => row.received > 0 || row.issue > 0
+
   return {
-    sewingRows: Array.from(sewingMap.values()).sort(sortByCode),
-    idleRows: Array.from(idleMap.values()).sort(sortByCode),
+    sewingRows: Array.from(sewingMap.values()).filter(hasMovement).sort(sortByCode),
+    idleRows: Array.from(idleMap.values()).filter(hasMovement).sort(sortByCode),
   }
 }
 

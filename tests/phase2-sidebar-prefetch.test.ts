@@ -10,7 +10,7 @@ test('API-001: all Sidebar <Link> components explicitly set prefetch={false} wit
   const sidebarSrc = fs.readFileSync(sidebarPath, 'utf8')
 
   const linkTags = sidebarSrc.match(/<Link\b[\s\S]*?>/g) ?? []
-  assert.equal(linkTags.length, 3, 'Expected exactly 3 <Link> JSX elements (single item, nested child, profile footer)')
+  assert.equal(linkTags.length, 4, 'Expected exactly 4 <Link> JSX elements (single item, nested child, install footer, profile footer)')
 
   for (const tag of linkTags) {
     assert.equal(
@@ -51,6 +51,7 @@ test('Sidebar preserves all expected routes, role permission gates, and navigati
     '/administration/designations',
     '/administration/system-settings',
     '/administration/audit',
+    '/install',
     '/profile',
   ]
 

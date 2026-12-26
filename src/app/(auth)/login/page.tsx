@@ -147,6 +147,13 @@ function LoginForm() {
           >
             Recover Account using Admin Token
           </Link>
+
+          <Link
+            href="/install"
+            className="text-ink-muted hover:text-brand font-medium transition-colors"
+          >
+            Install App
+          </Link>
         </div>
       </div>
 

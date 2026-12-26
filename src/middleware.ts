@@ -8,6 +8,7 @@ const PUBLIC_ROUTES = [
   '/recover',
   '/api/auth/callback',
   '/unauthorized',
+  '/install',
 ]
 
 export async function middleware(request: NextRequest) {

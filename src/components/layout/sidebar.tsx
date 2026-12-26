@@ -18,6 +18,7 @@ import {
   Layers,
   Network,
   Tv,
+  Download,
 } from 'lucide-react'
 import type { CurrentUser } from '@/types'
 import { logoutAction } from '@/app/actions/auth'
@@ -369,6 +370,16 @@ export function Sidebar({
 
         {/* Footer / User Profile & Logout */}
         <div className="p-3 border-t border-sidebar-border bg-slate-950/30 space-y-1">
+          <Link
+            href="/install"
+            prefetch={false}
+            onClick={onClose}
+            className="flex items-center gap-3 px-3 py-2 rounded-erp text-xs font-semibold text-sidebar-text hover:bg-sidebar-hover hover:text-white transition-colors"
+          >
+            <Download className="w-4 h-4 shrink-0 text-sidebar-text-muted" />
+            <span>Install App</span>
+          </Link>
+
           <Link
             href="/profile"
             prefetch={false}
