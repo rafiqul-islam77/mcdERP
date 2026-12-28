@@ -38,3 +38,16 @@ __pycache__/
 # TypeScript cache
 *.tsbuildinfo
 next-env.d.ts
+
+# Android signing secrets & local build outputs — NEVER commit
+*.jks
+*.keystore
+*.p12
+signing.properties
+android/twa/local.properties
+android/twa/.gradle/
+android/twa/build/
+android/twa/app/build/
+android/twa/*.apk
+android/twa/*.aab
+android/twa/dist/
