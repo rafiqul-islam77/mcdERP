@@ -43,6 +43,7 @@ export function NeedleTable({
   canDelete,
 }: NeedleTableProps) {
   const { toast } = useToast()
+  const isNeedleMaster = needleGroup === 'needle'
 
   // Data states
   const [items, setItems] = React.useState<NeedleRowItem[]>([])
@@ -93,6 +94,110 @@ export function NeedleTable({
 
   // Debounce timers map
   const debounceTimers = React.useRef<Record<string, NodeJS.Timeout>>({})
+
+  // Synchronized sticky horizontal scrollbar state (Needle Master only)
+  const tableScrollRef = React.useRef<HTMLDivElement | null>(null)
+  const tableRef = React.useRef<HTMLTableElement | null>(null)
+  const stickyScrollRef = React.useRef<HTMLDivElement | null>(null)
+  const syncSourceRef = React.useRef<'table' | 'sticky' | null>(null)
+  const syncResetRafRef = React.useRef<number | null>(null)
+  const [scrollMetrics, setScrollMetrics] = React.useState<{
+    scrollWidth: number
+    hasOverflow: boolean
+  }>({ scrollWidth: 0, hasOverflow: false })
+
+  const updateScrollMetrics = React.useCallback(() => {
+    const container = tableScrollRef.current
+    if (!container) return
+
+    const nextScrollWidth = container.scrollWidth
+    const nextHasOverflow = nextScrollWidth > container.clientWidth + 1
+
+    setScrollMetrics((prev) => {
+      if (prev.scrollWidth === nextScrollWidth && prev.hasOverflow === nextHasOverflow) {
+        return prev
+      }
+      return { scrollWidth: nextScrollWidth, hasOverflow: nextHasOverflow }
+    })
+  }, [])
+
+  React.useEffect(() => {
+    if (!isNeedleMaster) return
+    const container = tableScrollRef.current
+    const table = tableRef.current
+    if (!container || !table) return
+
+    updateScrollMetrics()
+
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', updateScrollMetrics)
+      return () => window.removeEventListener('resize', updateScrollMetrics)
+    }
+
+    const observer = new ResizeObserver(updateScrollMetrics)
+    observer.observe(container)
+    observer.observe(table)
+    window.addEventListener('resize', updateScrollMetrics)
+
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', updateScrollMetrics)
+    }
+  }, [isNeedleMaster, updateScrollMetrics])
+
+  // Keep sticky bar aligned when it mounts after overflow is detected
+  React.useEffect(() => {
+    if (!isNeedleMaster || !scrollMetrics.hasOverflow) return
+    const tableEl = tableScrollRef.current
+    const stickyEl = stickyScrollRef.current
+    if (tableEl && stickyEl && stickyEl.scrollLeft !== tableEl.scrollLeft) {
+      stickyEl.scrollLeft = tableEl.scrollLeft
+    }
+  }, [isNeedleMaster, scrollMetrics.hasOverflow])
+
+  React.useEffect(() => {
+    return () => {
+      if (syncResetRafRef.current !== null) {
+        cancelAnimationFrame(syncResetRafRef.current)
+      }
+    }
+  }, [])
+
+  const syncHorizontalScroll = React.useCallback((source: 'table' | 'sticky') => {
+    const tableEl = tableScrollRef.current
+    const stickyEl = stickyScrollRef.current
+    if (!tableEl || !stickyEl) return
+
+    if (syncSourceRef.current && syncSourceRef.current !== source) {
+      return
+    }
+
+    const sourceEl = source === 'table' ? tableEl : stickyEl
+    const targetEl = source === 'table' ? stickyEl : tableEl
+
+    if (Math.abs(targetEl.scrollLeft - sourceEl.scrollLeft) < 1) {
+      return
+    }
+
+    syncSourceRef.current = source
+    targetEl.scrollLeft = sourceEl.scrollLeft
+
+    if (syncResetRafRef.current !== null) {
+      cancelAnimationFrame(syncResetRafRef.current)
+    }
+    syncResetRafRef.current = requestAnimationFrame(() => {
+      syncSourceRef.current = null
+      syncResetRafRef.current = null
+    })
+  }, [])
+
+  const handleTableScroll = React.useCallback(() => {
+    syncHorizontalScroll('table')
+  }, [syncHorizontalScroll])
+
+  const handleStickyScroll = React.useCallback(() => {
+    syncHorizontalScroll('sticky')
+  }, [syncHorizontalScroll])
 
   // Fetch data
   const fetchData = React.useCallback(async () => {
@@ -630,9 +735,21 @@ export function NeedleTable({
       </div>
 
       {/* Spreadsheet Editable Table Container */}
-      <div className="bg-white border border-surface-border rounded-erp shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+      <div
+        className={`bg-white border border-surface-border rounded-erp shadow-sm ${
+          isNeedleMaster ? '' : 'overflow-hidden'
+        }`}
+      >
+        <div
+          ref={tableScrollRef}
+          onScroll={isNeedleMaster ? handleTableScroll : undefined}
+          className={`overflow-x-auto ${isNeedleMaster ? 'rounded-t-erp' : ''} ${
+            isNeedleMaster && scrollMetrics.hasOverflow
+              ? '[scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden'
+              : ''
+          }`}
+        >
+          <table ref={tableRef} className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50/80 border-b border-surface-border text-slate-700 font-semibold tracking-wide uppercase text-[11px]">
                 <th className="py-2.5 px-3 w-12 text-center">SL</th>
@@ -642,8 +759,20 @@ export function NeedleTable({
                 <th className="py-2.5 px-3 min-w-[130px]">Needle Type</th>
                 <th className="py-2.5 px-3 w-20 text-center">Size/Dia</th>
                 <th className="py-2.5 px-3 min-w-[110px]">Brand</th>
-                <th className="py-2.5 px-3 w-28 text-right">Unit Price BDT</th>
-                <th className="py-2.5 px-3 w-32 text-right">Unit Price USD</th>
+                <th
+                  className={`py-2.5 px-3 text-right ${
+                    isNeedleMaster ? 'w-[144px] min-w-[144px] whitespace-nowrap' : 'w-28'
+                  }`}
+                >
+                  Unit Price BDT
+                </th>
+                <th
+                  className={`py-2.5 px-3 text-right ${
+                    isNeedleMaster ? 'w-[160px] min-w-[160px] whitespace-nowrap' : 'w-32'
+                  }`}
+                >
+                  Unit Price USD
+                </th>
                 {/* Floor Column with Multi-Floor Selection Header (NEW & REGULAR for normal needles) */}
                 <th className={`py-2.5 px-3 ${needleGroup === 'needle' ? 'min-w-[460px]' : 'min-w-[210px]'}`}>
                   <div className="flex items-center justify-between">
@@ -738,7 +867,7 @@ export function NeedleTable({
                       className="w-full px-2 py-1 text-xs bg-white border border-blue-300 rounded focus:ring-1 focus:ring-brand focus:outline-none"
                     />
                   </td>
-                  <td className="py-2 px-2">
+                  <td className={isNeedleMaster ? 'py-2 px-2 min-w-[144px]' : 'py-2 px-2'}>
                     <input
                       type="number"
                       step="0.000001"
@@ -749,10 +878,12 @@ export function NeedleTable({
                           unit_price_bdt: e.target.value === '' ? null : Number(e.target.value),
                         })
                       }
-                      className="w-full px-2 py-1 text-xs text-right bg-white border border-blue-300 rounded focus:ring-1 focus:ring-brand focus:outline-none"
+                      className={`w-full px-2 py-1 text-xs text-right bg-white border border-blue-300 rounded focus:ring-1 focus:ring-brand focus:outline-none ${
+                        isNeedleMaster ? 'min-w-[128px] font-mono tabular-nums' : ''
+                      }`}
                     />
                   </td>
-                  <td className="py-2 px-2">
+                  <td className={isNeedleMaster ? 'py-2 px-2 min-w-[160px]' : 'py-2 px-2'}>
                     <input
                       type="number"
                       step="0.00000001"
@@ -763,7 +894,9 @@ export function NeedleTable({
                           unit_price_usd: e.target.value === '' ? null : Number(e.target.value),
                         })
                       }
-                      className="w-full px-2 py-1 text-xs text-right bg-white border border-blue-300 rounded focus:ring-1 focus:ring-brand focus:outline-none"
+                      className={`w-full px-2 py-1 text-xs text-right bg-white border border-blue-300 rounded focus:ring-1 focus:ring-brand focus:outline-none ${
+                        isNeedleMaster ? 'min-w-[144px] font-mono tabular-nums' : ''
+                      }`}
                     />
                   </td>
                   {/* Draft Floor Checkbox Grid */}
@@ -1135,7 +1268,7 @@ export function NeedleTable({
                       </td>
 
                       {/* Unit Price BDT */}
-                      <td className="py-2 px-2">
+                      <td className={isNeedleMaster ? 'py-2 px-2 min-w-[144px]' : 'py-2 px-2'}>
                         {canEdit ? (
                           <input
                             type="number"
@@ -1144,17 +1277,23 @@ export function NeedleTable({
                             onChange={(e) =>
                               handleCellChange(item.id, 'unit_price_bdt', e.target.value === '' ? null : Number(e.target.value))
                             }
-                            className="w-full px-2 py-1 text-xs text-right font-mono bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-slate-300 focus:border-brand rounded focus:ring-1 focus:ring-brand focus:outline-none text-slate-800"
+                            className={`w-full px-2 py-1 text-xs text-right font-mono bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-slate-300 focus:border-brand rounded focus:ring-1 focus:ring-brand focus:outline-none text-slate-800 ${
+                              isNeedleMaster ? 'min-w-[128px] tabular-nums' : ''
+                            }`}
                           />
                         ) : (
-                          <span className="text-right block font-mono text-slate-800">
+                          <span
+                            className={`text-right block font-mono text-slate-800 ${
+                              isNeedleMaster ? 'whitespace-nowrap tabular-nums' : ''
+                            }`}
+                          >
                             {item.unit_price_bdt?.toFixed(6) ?? '-'}
                           </span>
                         )}
                       </td>
 
                       {/* Unit Price USD */}
-                      <td className="py-2 px-2">
+                      <td className={isNeedleMaster ? 'py-2 px-2 min-w-[160px]' : 'py-2 px-2'}>
                         {canEdit ? (
                           <input
                             type="number"
@@ -1163,10 +1302,16 @@ export function NeedleTable({
                             onChange={(e) =>
                               handleCellChange(item.id, 'unit_price_usd', e.target.value === '' ? null : Number(e.target.value))
                             }
-                            className="w-full px-2 py-1 text-xs text-right font-mono bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-slate-300 focus:border-brand rounded focus:ring-1 focus:ring-brand focus:outline-none text-slate-800"
+                            className={`w-full px-2 py-1 text-xs text-right font-mono bg-transparent hover:bg-white focus:bg-white border border-transparent hover:border-slate-300 focus:border-brand rounded focus:ring-1 focus:ring-brand focus:outline-none text-slate-800 ${
+                              isNeedleMaster ? 'min-w-[144px] tabular-nums' : ''
+                            }`}
                           />
                         ) : (
-                          <span className="text-right block font-mono text-slate-800">
+                          <span
+                            className={`text-right block font-mono text-slate-800 ${
+                              isNeedleMaster ? 'whitespace-nowrap tabular-nums' : ''
+                            }`}
+                          >
                             {item.unit_price_usd?.toFixed(8) ?? '-'}
                           </span>
                         )}
@@ -1423,8 +1568,27 @@ export function NeedleTable({
           </table>
         </div>
 
+        {/* Synchronized Sticky Horizontal Scrollbar (Needle Master only) */}
+        {isNeedleMaster && scrollMetrics.hasOverflow && (
+          <div className="sticky bottom-0 z-20 bg-white/95 backdrop-blur-sm border-t border-surface-border py-1 shadow-[0_-2px_6px_rgba(15,23,42,0.06)]">
+            <div
+              ref={stickyScrollRef}
+              onScroll={handleStickyScroll}
+              role="region"
+              aria-label="Table horizontal scrollbar"
+              className="overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:h-2.5 [&::-webkit-scrollbar-track]:bg-slate-100 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-slate-400"
+            >
+              <div style={{ width: scrollMetrics.scrollWidth }} className="h-[1px]" />
+            </div>
+          </div>
+        )}
+
         {/* Table Footer: Item Count Summary */}
-        <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50/80 border-t border-surface-border text-xs text-slate-600 font-medium">
+        <div
+          className={`flex items-center justify-between px-4 py-2.5 bg-slate-50/80 border-t border-surface-border text-xs text-slate-600 font-medium ${
+            isNeedleMaster ? 'rounded-b-erp' : ''
+          }`}
+        >
           <div className="flex items-center gap-2">
             <span>
               Total: <strong className="text-slate-800 font-semibold">{totalItems}</strong> needle{totalItems === 1 ? '' : 's'} listed
