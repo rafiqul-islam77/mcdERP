@@ -6,6 +6,7 @@ import { KeyRound, Save, Lock } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ProfilePictureManager } from '@/components/profile/profile-picture-manager'
+import { LocalStorageSection } from '@/components/profile/local-storage-section'
 import { updateProfileAction, changePasswordAction } from '@/app/actions/profile'
 import { useToast } from '@/components/ui/toast'
 import type { CurrentUser } from '@/types'
@@ -221,6 +222,9 @@ export function ProfileClient({ user }: { user: CurrentUser }) {
           </Button>
         </form>
       </div>
+
+      {/* Local Storage & Offline Data Management */}
+      <LocalStorageSection userId={user.profile.id} />
     </div>
   )
 }
