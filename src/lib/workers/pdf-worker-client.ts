@@ -1,5 +1,9 @@
 'use client'
 
+import {
+  clearUpdateBlocker,
+  registerUpdateBlocker,
+} from '@/lib/pwa/update-management/update-safety'
 import { executePdfTask } from './pdf-worker-fallback'
 import {
   advancePdfWorkerEpoch,
@@ -30,12 +34,23 @@ function nowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now()
 }
 
+const PDF_EXPORT_BLOCKER_ID = 'pdf-worker-export'
+
+function syncPdfUpdateBlocker(): void {
+  if (pendingRequests.size > 0) {
+    registerUpdateBlocker(PDF_EXPORT_BLOCKER_ID, 'A PDF export is currently being generated.')
+  } else {
+    clearUpdateBlocker(PDF_EXPORT_BLOCKER_ID)
+  }
+}
+
 function rejectAllPending(reason: Error): void {
   for (const [id, entry] of pendingRequests.entries()) {
     entry.cleanupAbort?.()
     pendingRequests.delete(id)
     entry.reject(reason)
   }
+  syncPdfUpdateBlocker()
 }
 
 function disposeWorkerInstance(): void {
@@ -77,6 +92,7 @@ function ensureWorker(): Worker {
     }
 
     pendingRequests.delete(response.requestId)
+    syncPdfUpdateBlocker()
     entry.cleanupAbort?.()
 
     if (entry.epoch !== getPdfWorkerEpoch()) {
@@ -134,6 +150,7 @@ function runOnWorker<TType extends PdfWorkerTaskType>(
       const entry = pendingRequests.get(data.requestId)
       if (!entry) return
       pendingRequests.delete(data.requestId)
+      syncPdfUpdateBlocker()
       entry.cleanupAbort?.()
       if (entry.epoch !== getPdfWorkerEpoch()) {
         entry.reject(new WorkerCancelledError('Session changed during PDF generation.'))
@@ -165,6 +182,7 @@ function runOnWorker<TType extends PdfWorkerTaskType>(
       const existing = pendingRequests.get(requestId)
       if (!existing) return
       pendingRequests.delete(requestId)
+      syncPdfUpdateBlocker()
       existing.cleanupAbort?.()
       reject(new WorkerCancelledError())
       // Terminate worker immediately only when no other requests remain active
@@ -187,11 +205,13 @@ function runOnWorker<TType extends PdfWorkerTaskType>(
       reject,
       cleanupAbort,
     })
+    syncPdfUpdateBlocker()
 
     try {
       worker.postMessage(request)
     } catch (err) {
       pendingRequests.delete(requestId)
+      syncPdfUpdateBlocker()
       cleanupAbort?.()
       reject(err instanceof Error ? err : new Error('Failed to post task to PDF worker.'))
     }

@@ -203,3 +203,58 @@ self.addEventListener('fetch', (event) => {
     )
   }
 })
+
+/*
+ * Phase 15 — Controlled Service Worker Update Protocol
+ * - Never calls skipWaiting() during install or activate.
+ * - Activates a waiting Service Worker ONLY after explicit approved message
+ *   from the update manager (`type: 'SKIP_WAITING'` and `approved: true`).
+ * - Exposes only non-sensitive metadata (`GET_SW_VERSION`, `GET_CLIENT_COUNT`)
+ *   to support same-origin multi-tab update safety coordination.
+ */
+self.addEventListener('message', (event) => {
+  const data = event.data
+  if (!data || typeof data !== 'object') return
+
+  if (data.type === 'SKIP_WAITING' && data.approved === true) {
+    void self.skipWaiting()
+    return
+  }
+
+  const replyPort = event.ports && event.ports[0]
+  if (!replyPort) return
+
+  if (data.type === 'GET_SW_VERSION') {
+    let version = 'default'
+    try {
+      const parsed = new URL(self.location.href)
+      version = parsed.searchParams.get('v') || 'default'
+    } catch {
+      version = 'default'
+    }
+    replyPort.postMessage({ type: 'SW_VERSION', version })
+    return
+  }
+
+  if (data.type === 'GET_CLIENT_COUNT') {
+    event.waitUntil(
+      (async () => {
+        try {
+          const clientsList = await self.clients.matchAll({
+            type: 'window',
+            includeUncontrolled: true,
+          })
+          replyPort.postMessage({
+            type: 'CLIENT_COUNT',
+            count: clientsList.length,
+          })
+        } catch {
+          replyPort.postMessage({
+            type: 'CLIENT_COUNT',
+            count: null,
+          })
+        }
+      })()
+    )
+  }
+})

@@ -1,6 +1,17 @@
 import type { NextConfig } from 'next'
 
+const APP_BUILD_ID = (
+  process.env.VERCEL_DEPLOYMENT_ID ||
+  process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) ||
+  process.env.NEXT_PUBLIC_APP_BUILD_ID ||
+  process.env.npm_package_version ||
+  '1.0.0'
+).replace(/[^a-zA-Z0-9._-]/g, '')
+
 const nextConfig: NextConfig = {
+  env: {
+    NEXT_PUBLIC_APP_BUILD_ID: APP_BUILD_ID,
+  },
   experimental: {
     serverActions: {
       allowedOrigins: ['localhost:3000'],

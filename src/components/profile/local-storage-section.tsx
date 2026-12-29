@@ -22,6 +22,10 @@ import {
   inspectOriginStorage,
   requestPersistentStorage,
 } from '@/lib/offline/storage-management/storage-monitor'
+import {
+  checkForPwaUpdates,
+  getAppBuildId,
+} from '@/lib/pwa/update-management/update-manager'
 import type {
   StorageEstimateSnapshot,
   UserOfflineProtectionSummary,
@@ -82,6 +86,25 @@ export function LocalStorageSection({ userId }: LocalStorageSectionProps) {
   const [persisting, setPersisting] = React.useState(false)
   const [clearing, setClearing] = React.useState(false)
   const [confirmOpen, setConfirmOpen] = React.useState(false)
+  const [checkingUpdates, setCheckingUpdates] = React.useState(false)
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true)
+    try {
+      const snap = await checkForPwaUpdates()
+      if (snap.state === 'update_available') {
+        toast('A new application version is available. Review the prompt to update safely.', 'info')
+      } else if (snap.state === 'up_to_date') {
+        toast('Application is up to date.', 'success')
+      } else if (snap.state === 'unsupported') {
+        toast('Automatic app update checks are not supported in this browser.', 'info')
+      } else if (snap.state === 'error') {
+        toast(snap.errorMessage || 'Unable to check for updates right now.', 'warning')
+      }
+    } finally {
+      setCheckingUpdates(false)
+    }
+  }
 
   const refreshInfo = React.useCallback(async () => {
     setLoading(true)
@@ -373,6 +396,34 @@ export function LocalStorageSection({ userId }: LocalStorageSectionProps) {
         >
           <Trash2 className="w-3.5 h-3.5" />
           <span>Clear Temporary Reference Cache</span>
+        </Button>
+      </div>
+
+      {/* Application Updates (Phase 15 — explicit user check, zero polling) */}
+      <div className="pt-4 border-t border-surface-border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-ink-muted shrink-0" />
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              Application Updates
+            </h3>
+          </div>
+          <p className="text-xs text-ink-muted leading-relaxed max-w-xl">
+            Current build: <span className="font-mono">{getAppBuildId()}</span>. Updates are never applied automatically while you have unsynchronized Daily Entry work.
+          </p>
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleCheckUpdates}
+          loading={checkingUpdates}
+          loadingText="Checking..."
+          className="gap-1.5 self-start sm:self-auto shrink-0"
+        >
+          {!checkingUpdates && <RefreshCw className="w-3.5 h-3.5" />}
+          <span>Check for Updates</span>
         </Button>
       </div>
 

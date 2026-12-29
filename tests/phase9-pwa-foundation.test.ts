@@ -275,10 +275,14 @@ test('Phase 9: Middleware excludes manifest, sw.js, and offline.html while prese
   assert.match(analyticsDb, /mcd_erp_analytics_cache_v1/)
   assert.match(analyticsDb, /DASHBOARD_CACHE_SCHEMA_VERSION = 2/)
 
-  // Verify sw.js executable code contains zero Background Sync / IndexedDB / skipWaiting calls
+  // Verify sw.js executable code contains zero Background Sync / IndexedDB / clients.claim,
+  // and skipWaiting() is ONLY invoked inside the validated Phase 15 SKIP_WAITING message handler
   const swSrc = fs.readFileSync(path.join(ROOT, 'public/sw.js'), 'utf8')
   const swCodeOnly = swSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
-  assert.doesNotMatch(swCodeOnly, /indexedDB|sync\.register|periodicSync|skipWaiting\(|clients\.claim\(/i)
+  assert.doesNotMatch(swCodeOnly, /indexedDB|sync\.register|periodicSync|clients\.claim\(/i)
+  const skipWaitingMatches = swCodeOnly.match(/skipWaiting\(/g) ?? []
+  assert.equal(skipWaitingMatches.length, 1, 'skipWaiting() must appear only once in validated message handler')
+  assert.match(swCodeOnly, /if\s*\(data\.type\s*===\s*'SKIP_WAITING'\s*&&\s*data\.approved\s*===\s*true\)\s*\{\s*void self\.skipWaiting\(\)/)
 
   // Verify offline.html contains no user data placeholders and has manual retry
   const offHtml = fs.readFileSync(path.join(ROOT, 'public/offline.html'), 'utf8')

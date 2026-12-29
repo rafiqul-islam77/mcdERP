@@ -63,6 +63,10 @@ import {
   deleteFloorTransferAction,
 } from '@/app/actions/floor-transfers'
 import { SaveStatusIndicator, type SaveStatus } from '@/components/needle/save-status-indicator'
+import {
+  clearUpdateBlocker,
+  registerUpdateBlocker,
+} from '@/lib/pwa/update-management/update-safety'
 import { PERMISSIONS } from '@/lib/permissions/keys'
 import type {
   CurrentUser,
@@ -366,6 +370,35 @@ export function DailyEntryShell({
       }
     } catch {}
   }, [currentSheetKey])
+
+  // Inform Phase 15 PWA update safety guard when Daily Entry has pending or active work
+  React.useEffect(() => {
+    const hasBusyWork =
+      pendingCount > 0 ||
+      conflictCount > 0 ||
+      saveStatus === 'syncing' ||
+      saveStatus === 'saving' ||
+      saveStatus === 'uncertain' ||
+      saveStatus === 'error' ||
+      saveStatus === 'conflict'
+
+    if (hasBusyWork) {
+      registerUpdateBlocker(
+        'daily-entry-shell',
+        saveStatus === 'syncing' || saveStatus === 'saving'
+          ? 'Daily Entry changes are currently saving or syncing.'
+          : 'Daily Entry has unsynchronized changes requiring attention.'
+      )
+    } else {
+      clearUpdateBlocker('daily-entry-shell')
+    }
+  }, [pendingCount, conflictCount, saveStatus])
+
+  React.useEffect(() => {
+    return () => {
+      clearUpdateBlocker('daily-entry-shell')
+    }
+  }, [])
 
   // Drain pending sync queue to Supabase with multi-tab lock, uncertain receipt verification & backoff
   const drainPendingQueue = React.useCallback(
