@@ -20,7 +20,12 @@ import {
   exportDailyStockExcelAction,
   exportClosingStockExcelAction,
 } from '@/app/actions/reports'
-import { generatePresentBalancePDF } from '@/lib/reports/pdf-generator'
+import {
+  cancelAndTerminatePdfWorker,
+  generatePdfWithWorker,
+  pdfArrayBufferToBlob,
+} from '@/lib/workers/pdf-worker-client'
+import { isWorkerCancelledError } from '@/lib/workers/types'
 import { formatFloorDisplayName } from '@/lib/reports/report-utils'
 import {
   ExportProgressModal,
@@ -89,6 +94,14 @@ export function DailyReportClient({
 
   // Ref to hold the most recently generated export for "Download Again"
   const lastExportRef = React.useRef<{ blob?: Blob; pdf?: any; filename: string } | null>(null)
+  const pdfAbortRef = React.useRef<AbortController | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      pdfAbortRef.current?.abort()
+      cancelAndTerminatePdfWorker()
+    }
+  }, [])
 
   // Any ongoing export prevents double-clicks
   const isAnyExporting = exportingStock || exportingPresent || exportingPdf
@@ -412,9 +425,18 @@ export function DailyReportClient({
         progressPercent: 75,
         currentStep: 3,
       }))
-      await new Promise((resolve) => setTimeout(resolve, 80))
+      await new Promise((resolve) => setTimeout(resolve, 30))
 
-      const pdf = generatePresentBalancePDF(reportData)
+      pdfAbortRef.current?.abort()
+      const abortController = new AbortController()
+      pdfAbortRef.current = abortController
+
+      const { buffer } = await generatePdfWithWorker(
+        'pdf:daily-single',
+        { report: reportData },
+        { signal: abortController.signal }
+      )
+      const blob = pdfArrayBufferToBlob(buffer)
 
       // Step 4: Finalizing
       setProgressModalState((prev) => ({
@@ -423,9 +445,9 @@ export function DailyReportClient({
         progressPercent: 95,
         currentStep: 4,
       }))
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      await new Promise((resolve) => setTimeout(resolve, 30))
 
-      lastExportRef.current = { pdf, filename }
+      lastExportRef.current = { blob, filename }
 
       setProgressModalState((prev) => ({
         ...prev,
@@ -434,8 +456,9 @@ export function DailyReportClient({
         progressPercent: 100,
       }))
 
-      pdf.save(filename)
+      downloadBlobSafely(blob, filename)
     } catch (err: any) {
+      if (isWorkerCancelledError(err)) return
       const errorMsg = err.message || 'PDF generation failed. Try again.'
       setError(errorMsg)
       setProgressModalState((prev) => ({

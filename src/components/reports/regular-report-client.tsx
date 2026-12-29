@@ -27,8 +27,12 @@ import {
   getDailyStockReportDataAction,
   getMonthlyStockReportDataAction,
 } from '@/app/actions/reports'
-import { generateMonthlyMultiReportPDF } from '@/lib/reports/pdf-monthly-generator'
-import { generateMultiReportPresentBalancePDF } from '@/lib/reports/pdf-multi-generator'
+import {
+  cancelAndTerminatePdfWorker,
+  generatePdfWithWorker,
+  pdfArrayBufferToBlob,
+} from '@/lib/workers/pdf-worker-client'
+import { isWorkerCancelledError } from '@/lib/workers/types'
 import { formatFloorDisplayName } from '@/lib/reports/report-utils'
 import type { DailyEntryCategory, DailyReportData, MonthlyReportData, Floor } from '@/types'
 
@@ -149,6 +153,22 @@ export function RegularReportClient({
   const mrDropdownRef = useRef<HTMLDivElement>(null)
   const deDropdownRef = useRef<HTMLDivElement>(null)
   const twDropdownRef = useRef<HTMLDivElement>(null)
+
+  // Track active PDF export abort controller & revoke object URLs cleanly on unmount
+  const pdfAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    return () => {
+      pdfAbortRef.current?.abort()
+      if (lastExportRef.current?.url) {
+        try {
+          window.URL.revokeObjectURL(lastExportRef.current.url)
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+      cancelAndTerminatePdfWorker()
+    }
+  }, [])
 
   // Close floor dropdowns when clicking outside
   useEffect(() => {
@@ -419,11 +439,31 @@ export function RegularReportClient({
         currentStep: 3,
       }))
 
-      await new Promise((r) => setTimeout(r, 60))
-      const pdf = generateMultiReportPresentBalancePDF(reports, {
-        includeSummary: dsIncludeSummary,
-        date: dsDate,
-      })
+      await new Promise((r) => setTimeout(r, 30))
+      pdfAbortRef.current?.abort()
+      const abortController = new AbortController()
+      pdfAbortRef.current = abortController
+
+      const { buffer } = await generatePdfWithWorker(
+        'pdf:daily-multi',
+        {
+          reports,
+          options: {
+            includeSummary: dsIncludeSummary,
+            date: dsDate,
+          },
+        },
+        { signal: abortController.signal }
+      )
+      const blob = pdfArrayBufferToBlob(buffer)
+      if (lastExportRef.current?.url) {
+        try {
+          window.URL.revokeObjectURL(lastExportRef.current.url)
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+      const url = window.URL.createObjectURL(blob)
 
       // Step: Finalizing
       setProgressModalState((prev) => ({
@@ -433,11 +473,17 @@ export function RegularReportClient({
         currentStep: 4,
       }))
 
-      await new Promise((r) => setTimeout(r, 60))
-      pdf.save(filename)
+      await new Promise((r) => setTimeout(r, 30))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
 
       lastExportRef.current = {
-        pdfDoc: pdf,
+        blob,
+        url,
         filename,
       }
 
@@ -448,6 +494,7 @@ export function RegularReportClient({
         progressPercent: 100,
       }))
     } catch (err: any) {
+      if (isWorkerCancelledError(err)) return
       const msg = err.message || 'PDF export failed. Please try again.'
       setExportError(msg)
       setProgressModalState((prev) => ({
@@ -789,11 +836,31 @@ export function RegularReportClient({
         currentStep: 3,
       }))
 
-      await new Promise((r) => setTimeout(r, 60))
-      const pdf = generateMonthlyMultiReportPDF(reports, {
-        includeSummary: mrIncludeSummary,
-        monthLabel: reports[0]?.monthLabel,
-      })
+      await new Promise((r) => setTimeout(r, 30))
+      pdfAbortRef.current?.abort()
+      const abortController = new AbortController()
+      pdfAbortRef.current = abortController
+
+      const { buffer } = await generatePdfWithWorker(
+        'pdf:monthly-multi',
+        {
+          reports,
+          options: {
+            includeSummary: mrIncludeSummary,
+            monthLabel: reports[0]?.monthLabel,
+          },
+        },
+        { signal: abortController.signal }
+      )
+      const blob = pdfArrayBufferToBlob(buffer)
+      if (lastExportRef.current?.url) {
+        try {
+          window.URL.revokeObjectURL(lastExportRef.current.url)
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+      const url = window.URL.createObjectURL(blob)
 
       setProgressModalState((prev) => ({
         ...prev,
@@ -802,11 +869,17 @@ export function RegularReportClient({
         currentStep: 4,
       }))
 
-      await new Promise((r) => setTimeout(r, 60))
-      pdf.save(filename)
+      await new Promise((r) => setTimeout(r, 30))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
 
       lastExportRef.current = {
-        pdfDoc: pdf,
+        blob,
+        url,
         filename,
       }
 
@@ -817,6 +890,7 @@ export function RegularReportClient({
         progressPercent: 100,
       }))
     } catch (err: any) {
+      if (isWorkerCancelledError(err)) return
       const msg = err.message || 'PDF export failed. Please try again.'
       setExportError(msg)
       setProgressModalState((prev) => ({

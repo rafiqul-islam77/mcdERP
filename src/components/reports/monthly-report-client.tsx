@@ -19,7 +19,12 @@ import {
   getMonthlyReportAction,
   exportMonthlyStockExcelAction,
 } from '@/app/actions/reports'
-import { generateMonthlyBalancePDF } from '@/lib/reports/pdf-monthly-generator'
+import {
+  cancelAndTerminatePdfWorker,
+  generatePdfWithWorker,
+  pdfArrayBufferToBlob,
+} from '@/lib/workers/pdf-worker-client'
+import { isWorkerCancelledError } from '@/lib/workers/types'
 import { formatFloorDisplayName } from '@/lib/reports/report-utils'
 import {
   ExportProgressModal,
@@ -106,6 +111,14 @@ export function MonthlyReportClient({
   })
 
   const lastExportRef = React.useRef<{ blob?: Blob; pdf?: any; filename: string } | null>(null)
+  const pdfAbortRef = React.useRef<AbortController | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      pdfAbortRef.current?.abort()
+      cancelAndTerminatePdfWorker()
+    }
+  }, [])
 
   const isAnyExporting = exportingStock || exportingPdf
 
@@ -318,9 +331,18 @@ export function MonthlyReportClient({
         progressPercent: 80,
         currentStep: 3,
       }))
-      await new Promise((resolve) => setTimeout(resolve, 80))
+      await new Promise((resolve) => setTimeout(resolve, 30))
 
-      const pdf = generateMonthlyBalancePDF(reportData)
+      pdfAbortRef.current?.abort()
+      const abortController = new AbortController()
+      pdfAbortRef.current = abortController
+
+      const { buffer } = await generatePdfWithWorker(
+        'pdf:monthly-single',
+        { report: reportData },
+        { signal: abortController.signal }
+      )
+      const blob = pdfArrayBufferToBlob(buffer)
 
       setProgressModalState((prev) => ({
         ...prev,
@@ -328,10 +350,10 @@ export function MonthlyReportClient({
         progressPercent: 95,
         currentStep: 4,
       }))
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      await new Promise((resolve) => setTimeout(resolve, 30))
 
-      lastExportRef.current = { pdf, filename }
-      pdf.save(filename)
+      lastExportRef.current = { blob, filename }
+      downloadBlobSafely(blob, filename)
 
       setProgressModalState((prev) => ({
         ...prev,
@@ -341,6 +363,7 @@ export function MonthlyReportClient({
         currentStep: 4,
       }))
     } catch (err: any) {
+      if (isWorkerCancelledError(err)) return
       setProgressModalState((prev) => ({
         ...prev,
         status: 'failed',
