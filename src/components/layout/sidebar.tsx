@@ -28,6 +28,7 @@ import { clearUserReferenceDataOnSignOut } from '@/lib/offline/local-data/refere
 import { clearHeartbeatMeta } from '@/lib/refresh/policies'
 import { removeAllBrowserRealtimeChannels } from '@/lib/supabase/client'
 import { cancelAndTerminatePdfWorker } from '@/lib/workers/pdf-worker-client'
+import { cancelSmartPreloader } from '@/lib/performance/smart-preloader'
 
 interface NavChild {
   label: string
@@ -404,6 +405,7 @@ export function Sidebar({
               clearHeartbeatMeta(user.id)
               void clearAnalyticsCache()
               void clearUserReferenceDataOnSignOut()
+              cancelSmartPreloader()
               cancelAndTerminatePdfWorker()
               void removeAllBrowserRealtimeChannels()
             }}

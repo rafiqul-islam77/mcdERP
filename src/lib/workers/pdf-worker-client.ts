@@ -4,7 +4,6 @@ import {
   clearUpdateBlocker,
   registerUpdateBlocker,
 } from '@/lib/pwa/update-management/update-safety'
-import { executePdfTask } from './pdf-worker-fallback'
 import {
   advancePdfWorkerEpoch,
   createWorkerRequestId,
@@ -254,6 +253,7 @@ export async function generatePdfWithWorker<TType extends PdfWorkerTaskType>(
       // Single deterministic fallback to identical main-thread generator (no retry loop)
       disposeWorkerInstance()
       const reason = err instanceof Error ? err.message : 'Worker execution failed.'
+      const { executePdfTask } = await import('./pdf-worker-fallback')
       const buffer = executePdfTask(taskType, payload)
       if (epoch !== getPdfWorkerEpoch() || options?.signal?.aborted) {
         throw new WorkerCancelledError()
@@ -267,6 +267,7 @@ export async function generatePdfWithWorker<TType extends PdfWorkerTaskType>(
     }
   }
 
+  const { executePdfTask } = await import('./pdf-worker-fallback')
   const buffer = executePdfTask(taskType, payload)
   if (epoch !== getPdfWorkerEpoch() || options?.signal?.aborted) {
     throw new WorkerCancelledError()

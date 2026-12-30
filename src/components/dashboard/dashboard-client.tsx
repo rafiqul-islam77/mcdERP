@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import dynamic from 'next/dynamic'
 import {
   BarChart3,
   PieChart,
@@ -43,18 +44,76 @@ import {
 } from './dashboard-kpi-cards'
 import { DashboardSkeleton } from './dashboard-skeleton'
 import { DashboardSection } from './dashboard-section'
-import { FloorReceiveDeliveryChart } from './floor-receive-delivery-chart'
-import { ReceiveDeliveryPieChart } from './receive-delivery-donut'
-import { FloorStockChart, TotalFloorStockCard } from './floor-stock-chart'
-import { MonthlyStockChart, TotalMonthlyStockSummaryCard } from './monthly-stock-chart'
-import { MonthlyMovementComboChart } from './monthly-movement-combo-chart'
-import {
-  TotalMonthlyStockChart,
-  TotalMonthlyCombinedSummaryCard,
-} from './total-monthly-stock-chart'
-import { StockDistributionChart } from './stock-distribution-chart'
-import { StockRadialChart } from './stock-radial-chart'
-import { NonMovingNeedleSection } from './non-moving-needle-section'
+import { scheduleSmartPreload } from '@/lib/performance/smart-preloader'
+
+const ChartChunkFallback = () => (
+  <div className="h-[260px] w-full animate-pulse rounded-erp bg-slate-100/80 dark:bg-slate-800/40" />
+)
+
+const loadFloorReceiveDeliveryChart = () =>
+  import('./floor-receive-delivery-chart').then((m) => m.FloorReceiveDeliveryChart)
+const loadReceiveDeliveryPieChart = () =>
+  import('./receive-delivery-donut').then((m) => m.ReceiveDeliveryPieChart)
+const loadFloorStockChartMod = () => import('./floor-stock-chart')
+const loadMonthlyStockChartMod = () => import('./monthly-stock-chart')
+const loadMonthlyMovementComboChart = () =>
+  import('./monthly-movement-combo-chart').then((m) => m.MonthlyMovementComboChart)
+const loadTotalMonthlyStockChartMod = () => import('./total-monthly-stock-chart')
+const loadStockDistributionChart = () =>
+  import('./stock-distribution-chart').then((m) => m.StockDistributionChart)
+const loadStockRadialChart = () =>
+  import('./stock-radial-chart').then((m) => m.StockRadialChart)
+const loadNonMovingNeedleSection = () =>
+  import('./non-moving-needle-section').then((m) => m.NonMovingNeedleSection)
+
+const FloorReceiveDeliveryChart = dynamic(loadFloorReceiveDeliveryChart, {
+  ssr: false,
+  loading: ChartChunkFallback,
+})
+const ReceiveDeliveryPieChart = dynamic(loadReceiveDeliveryPieChart, {
+  ssr: false,
+  loading: ChartChunkFallback,
+})
+const FloorStockChart = dynamic(() => loadFloorStockChartMod().then((m) => m.FloorStockChart), {
+  ssr: false,
+  loading: ChartChunkFallback,
+})
+const TotalFloorStockCard = dynamic(
+  () => loadFloorStockChartMod().then((m) => m.TotalFloorStockCard),
+  { ssr: false, loading: ChartChunkFallback }
+)
+const MonthlyStockChart = dynamic(
+  () => loadMonthlyStockChartMod().then((m) => m.MonthlyStockChart),
+  { ssr: false, loading: ChartChunkFallback }
+)
+const TotalMonthlyStockSummaryCard = dynamic(
+  () => loadMonthlyStockChartMod().then((m) => m.TotalMonthlyStockSummaryCard),
+  { ssr: false, loading: ChartChunkFallback }
+)
+const MonthlyMovementComboChart = dynamic(loadMonthlyMovementComboChart, {
+  ssr: false,
+  loading: ChartChunkFallback,
+})
+const TotalMonthlyStockChart = dynamic(
+  () => loadTotalMonthlyStockChartMod().then((m) => m.TotalMonthlyStockChart),
+  { ssr: false, loading: ChartChunkFallback }
+)
+const TotalMonthlyCombinedSummaryCard = dynamic(
+  () => loadTotalMonthlyStockChartMod().then((m) => m.TotalMonthlyCombinedSummaryCard),
+  { ssr: false, loading: ChartChunkFallback }
+)
+const StockDistributionChart = dynamic(loadStockDistributionChart, {
+  ssr: false,
+  loading: ChartChunkFallback,
+})
+const StockRadialChart = dynamic(loadStockRadialChart, {
+  ssr: false,
+  loading: ChartChunkFallback,
+})
+const NonMovingNeedleSection = dynamic(loadNonMovingNeedleSection, {
+  ssr: false,
+  loading: ChartChunkFallback,
+})
 
 interface DashboardClientProps {
   initialFloors: Floor[]
@@ -189,6 +248,22 @@ export function DashboardClient({
       cancelled = true
     }
   }, [userId, scopeId, filters, currentFilterKey])
+
+  // Priority 2: Warm Recharts chart chunks strictly during idle time on fast networks.
+  // Never fetches Dashboard analytics data or executes Server Actions.
+  React.useEffect(() => {
+    return scheduleSmartPreload([
+      { key: 'dash:floor-rx-del', priority: 2, load: loadFloorReceiveDeliveryChart },
+      { key: 'dash:rx-del-donut', priority: 2, load: loadReceiveDeliveryPieChart },
+      { key: 'dash:floor-stock', priority: 2, load: loadFloorStockChartMod },
+      { key: 'dash:monthly-stock', priority: 2, load: loadMonthlyStockChartMod },
+      { key: 'dash:monthly-combo', priority: 2, load: loadMonthlyMovementComboChart },
+      { key: 'dash:total-monthly-stock', priority: 2, load: loadTotalMonthlyStockChartMod },
+      { key: 'dash:stock-dist', priority: 2, load: loadStockDistributionChart },
+      { key: 'dash:stock-radial', priority: 2, load: loadStockRadialChart },
+      { key: 'dash:non-moving', priority: 2, load: loadNonMovingNeedleSection },
+    ])
+  }, [])
 
   const loadDashboard = React.useCallback(
     async (targetFilters: DashboardFilters) => {

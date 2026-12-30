@@ -1,6 +1,7 @@
 'use client'
 
 import React from 'react'
+import dynamic from 'next/dynamic'
 import {
   FileSpreadsheet,
   FileText,
@@ -26,11 +27,14 @@ import {
 } from '@/lib/workers/pdf-worker-client'
 import { isWorkerCancelledError } from '@/lib/workers/types'
 import { formatFloorDisplayName } from '@/lib/reports/report-utils'
-import {
-  ExportProgressModal,
-  type ExportProgressState,
-} from '@/components/reports/export-progress-modal'
+import { type ExportProgressState } from '@/components/reports/export-progress-modal'
+import { scheduleSmartPreload } from '@/lib/performance/smart-preloader'
 import type { DailyEntryCategory, MonthlyReportData, Floor } from '@/types'
+
+const loadExportProgressModal = () =>
+  import('@/components/reports/export-progress-modal').then((m) => m.ExportProgressModal)
+
+const ExportProgressModal = dynamic(loadExportProgressModal, { ssr: false })
 
 const MONTH_OPTIONS = [
   { value: 1, label: 'January' },
@@ -114,7 +118,11 @@ export function MonthlyReportClient({
   const pdfAbortRef = React.useRef<AbortController | null>(null)
 
   React.useEffect(() => {
+    const cancelPreload = scheduleSmartPreload([
+      { key: 'report:export-progress-modal', priority: 3, load: loadExportProgressModal },
+    ])
     return () => {
+      cancelPreload()
       pdfAbortRef.current?.abort()
       cancelAndTerminatePdfWorker()
     }
@@ -758,12 +766,14 @@ export function MonthlyReportClient({
       </div>
 
       {/* EXPORT PROGRESS MODAL */}
-      <ExportProgressModal
-        state={progressModalState}
-        onClose={handleCloseModal}
-        onRetry={handleRetryExport}
-        onDownloadAgain={handleDownloadAgain}
-      />
+      {progressModalState.isOpen && (
+        <ExportProgressModal
+          state={progressModalState}
+          onClose={handleCloseModal}
+          onRetry={handleRetryExport}
+          onDownloadAgain={handleDownloadAgain}
+        />
+      )}
     </div>
   )
 }

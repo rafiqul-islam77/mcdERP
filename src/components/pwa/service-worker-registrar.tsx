@@ -2,7 +2,11 @@
 
 import * as React from 'react'
 import { PwaUpdateNotification } from '@/components/pwa/pwa-update-notification'
-import { initPwaUpdateManager } from '@/lib/pwa/update-management/update-manager'
+import {
+  getUpdateSnapshot,
+  initPwaUpdateManager,
+} from '@/lib/pwa/update-management/update-manager'
+import { setPreloaderUpdateStateReader } from '@/lib/performance/smart-preloader'
 
 /**
  * Single authoritative mount point for Phase 9 Service Worker registration
@@ -11,6 +15,7 @@ import { initPwaUpdateManager } from '@/lib/pwa/update-management/update-manager
  */
 export function ServiceWorkerRegistrar(): React.ReactElement {
   React.useEffect(() => {
+    setPreloaderUpdateStateReader(() => getUpdateSnapshot().state)
     initPwaUpdateManager()
   }, [])
 

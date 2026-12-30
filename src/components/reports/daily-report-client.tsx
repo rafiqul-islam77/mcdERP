@@ -1,6 +1,7 @@
 'use client'
 
 import React from 'react'
+import dynamic from 'next/dynamic'
 import {
   FileSpreadsheet,
   FileText,
@@ -27,11 +28,14 @@ import {
 } from '@/lib/workers/pdf-worker-client'
 import { isWorkerCancelledError } from '@/lib/workers/types'
 import { formatFloorDisplayName } from '@/lib/reports/report-utils'
-import {
-  ExportProgressModal,
-  type ExportProgressState,
-  } from '@/components/reports/export-progress-modal'
+import { type ExportProgressState } from '@/components/reports/export-progress-modal'
+import { scheduleSmartPreload } from '@/lib/performance/smart-preloader'
 import type { DailyEntryCategory, DailyReportData, Floor } from '@/types'
+
+const loadExportProgressModal = () =>
+  import('@/components/reports/export-progress-modal').then((m) => m.ExportProgressModal)
+
+const ExportProgressModal = dynamic(loadExportProgressModal, { ssr: false })
 
 interface DailyReportClientProps {
   defaultCategory: DailyEntryCategory
@@ -97,7 +101,11 @@ export function DailyReportClient({
   const pdfAbortRef = React.useRef<AbortController | null>(null)
 
   React.useEffect(() => {
+    const cancelPreload = scheduleSmartPreload([
+      { key: 'report:export-progress-modal', priority: 3, load: loadExportProgressModal },
+    ])
     return () => {
+      cancelPreload()
       pdfAbortRef.current?.abort()
       cancelAndTerminatePdfWorker()
     }
@@ -850,12 +858,14 @@ export function DailyReportClient({
       {/* ─────────────────────────────────────────────────────────────────── */}
       {/* EXPORT PROGRESS MODAL (Non-blocking with corner minimization)       */}
       {/* ─────────────────────────────────────────────────────────────────── */}
-      <ExportProgressModal
-        state={progressModalState}
-        onClose={handleCloseModal}
-        onRetry={handleRetryExport}
-        onDownloadAgain={handleDownloadAgain}
-      />
+      {progressModalState.isOpen && (
+        <ExportProgressModal
+          state={progressModalState}
+          onClose={handleCloseModal}
+          onRetry={handleRetryExport}
+          onDownloadAgain={handleDownloadAgain}
+        />
+      )}
     </div>
   )
 }

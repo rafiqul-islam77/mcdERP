@@ -1,12 +1,22 @@
 'use client'
 
 import * as React from 'react'
+import dynamic from 'next/dynamic'
 import { DailyEntryHeader } from './daily-entry-header'
 import { DailyEntryTable } from './daily-entry-table'
-import { TransferModal } from './transfer-modal'
-import { TransferDetailsModal } from './transfer-details-modal'
-import { RequisitionModal } from './requisition-modal'
-import { ConflictResolutionModal } from './conflict-resolution-modal'
+import { scheduleSmartPreload } from '@/lib/performance/smart-preloader'
+
+const loadTransferModal = () => import('./transfer-modal').then((m) => m.TransferModal)
+const loadTransferDetailsModal = () =>
+  import('./transfer-details-modal').then((m) => m.TransferDetailsModal)
+const loadRequisitionModal = () => import('./requisition-modal').then((m) => m.RequisitionModal)
+const loadConflictResolutionModal = () =>
+  import('./conflict-resolution-modal').then((m) => m.ConflictResolutionModal)
+
+const TransferModal = dynamic(loadTransferModal, { ssr: false })
+const TransferDetailsModal = dynamic(loadTransferDetailsModal, { ssr: false })
+const RequisitionModal = dynamic(loadRequisitionModal, { ssr: false })
+const ConflictResolutionModal = dynamic(loadConflictResolutionModal, { ssr: false })
 import {
   useDailyEntryRealtime,
   type RealtimeTransactionRecord,
@@ -103,6 +113,17 @@ export function DailyEntryShell({
   React.useEffect(() => {
     setCategory(defaultCategory)
   }, [defaultCategory])
+
+  // Priority 1: Warm Daily Entry action modal chunks strictly during idle time on fast networks.
+  // Never fetches transactions, modifies sync state, or touches IndexedDB.
+  React.useEffect(() => {
+    return scheduleSmartPreload([
+      { key: 'de:requisition-modal', priority: 1, load: loadRequisitionModal },
+      { key: 'de:transfer-modal', priority: 1, load: loadTransferModal },
+      { key: 'de:transfer-details-modal', priority: 1, load: loadTransferDetailsModal },
+      { key: 'de:conflict-modal', priority: 1, load: loadConflictResolutionModal },
+    ])
+  }, [])
 
   const handleCategoryChange = React.useCallback((newCat: DailyEntryCategory) => {
     setCategory(newCat)
@@ -2401,59 +2422,67 @@ export function DailyEntryShell({
       />
 
       {/* Requisition Number Modal (Image 1) */}
-      <RequisitionModal
-        isOpen={Boolean(requisitionPrompt) || Boolean(editingRowReqNo) || manualReqModalOpen}
-        onClose={handleCloseRequisition}
-        item={requisitionPrompt?.item || editingRowReqNo || rows[0] || null}
-        receivedQty={requisitionPrompt?.value || editingRowReqNo?.received || 0}
-        initialReqNo={editingRowReqNo?.req_no || sheetReqNo || ''}
-        defaultApplyToAll={Boolean(requisitionPrompt || manualReqModalOpen)}
-        onConfirm={handleConfirmRequisition}
-      />
+      {(Boolean(requisitionPrompt) || Boolean(editingRowReqNo) || manualReqModalOpen) && (
+        <RequisitionModal
+          isOpen={true}
+          onClose={handleCloseRequisition}
+          item={requisitionPrompt?.item || editingRowReqNo || rows[0] || null}
+          receivedQty={requisitionPrompt?.value || editingRowReqNo?.received || 0}
+          initialReqNo={editingRowReqNo?.req_no || sheetReqNo || ''}
+          defaultApplyToAll={Boolean(requisitionPrompt || manualReqModalOpen)}
+          onConfirm={handleConfirmRequisition}
+        />
+      )}
 
       {/* Transfer Dialog Modal */}
-      <TransferModal
-        isOpen={Boolean(transferItem)}
-        onClose={() => setTransferItem(null)}
-        item={transferItem}
-        currentFloor={currentFloorObj}
-        activeFloors={allActiveFloors}
-        onConfirm={handleTransferConfirm}
-      />
+      {Boolean(transferItem) && (
+        <TransferModal
+          isOpen={true}
+          onClose={() => setTransferItem(null)}
+          item={transferItem}
+          currentFloor={currentFloorObj}
+          activeFloors={allActiveFloors}
+          onConfirm={handleTransferConfirm}
+        />
+      )}
 
       {/* Transfer Details / Edit / Delete Modal */}
-      <TransferDetailsModal
-        isOpen={Boolean(transferDetailsItem)}
-        onClose={() => setTransferDetailsItem(null)}
-        item={transferDetailsItem}
-        floorId={floorId}
-        floorName={currentFloorObj?.name || 'Floor'}
-        floors={allActiveFloors}
-        date={date}
-        category={category}
-        transfers={transferDetailsList}
-        loadingTransfers={transferDetailsLoading}
-        loadError={transferDetailsError}
-        isOnline={isOnline}
-        canEditTransfer={canEditTransfer}
-        canDeleteTransfer={canDeleteTransfer}
-        onEditConfirm={handleTransferEditConfirm}
-        onDeleteConfirm={handleTransferDeleteConfirm}
-        onReloadTransfers={() => {
-          if (transferDetailsItem) loadTransferDetailsForItem(transferDetailsItem)
-        }}
-      />
+      {Boolean(transferDetailsItem) && (
+        <TransferDetailsModal
+          isOpen={true}
+          onClose={() => setTransferDetailsItem(null)}
+          item={transferDetailsItem}
+          floorId={floorId}
+          floorName={currentFloorObj?.name || 'Floor'}
+          floors={allActiveFloors}
+          date={date}
+          category={category}
+          transfers={transferDetailsList}
+          loadingTransfers={transferDetailsLoading}
+          loadError={transferDetailsError}
+          isOnline={isOnline}
+          canEditTransfer={canEditTransfer}
+          canDeleteTransfer={canDeleteTransfer}
+          onEditConfirm={handleTransferEditConfirm}
+          onDeleteConfirm={handleTransferDeleteConfirm}
+          onReloadTransfers={() => {
+            if (transferDetailsItem) loadTransferDetailsForItem(transferDetailsItem)
+          }}
+        />
+      )}
 
       {/* Conflict Resolution Modal */}
-      <ConflictResolutionModal
-        isOpen={conflictModalOpen}
-        onClose={() => setConflictModalOpen(false)}
-        conflicts={conflictList}
-        onResolveEdit={handleResolveConflictEdit}
-        onDiscard={handleDiscardConflict}
-        authorizedFloors={authorizedFloors}
-        rows={rows}
-      />
+      {conflictModalOpen && (
+        <ConflictResolutionModal
+          isOpen={true}
+          onClose={() => setConflictModalOpen(false)}
+          conflicts={conflictList}
+          onResolveEdit={handleResolveConflictEdit}
+          onDiscard={handleDiscardConflict}
+          authorizedFloors={authorizedFloors}
+          rows={rows}
+        />
+      )}
     </div>
   )
 }
