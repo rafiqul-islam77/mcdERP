@@ -4,6 +4,7 @@ const ExcelJS = require('exceljs')
 
 const {
   resolveCampusName,
+  formatDataEntryFloorDisplay,
   getIsoWeekNumber,
   buildDataEntryRows,
   generateDataEntryWorkbook,
@@ -229,5 +230,77 @@ test('generateDataEntryWorkbook: exact 2 worksheets, exact A:P headers, blank co
   // Verify column L stays blank on data rows
   for (let r = 2; r <= ws.rowCount; r++) {
     assert.equal(ws.getRow(r).getCell(12).value ?? null, null, `Row ${r} col L must be blank`)
+  }
+})
+
+test('formatDataEntryFloorDisplay: strips (Sample) suffix only for Sample Floor', async () => {
+  assert.equal(
+    formatDataEntryFloorDisplay({
+      floorName: 'Sample Floor',
+      floorCode: 'FL-SAMPLE',
+      locationName: 'Building 03 (Sample)',
+      sortOrder: 1,
+    }),
+    'Sample Floor (Building 03)'
+  )
+  assert.equal(
+    formatDataEntryFloorDisplay({
+      floorName: 'Sample Floor',
+      floorCode: 'FL-SAMPLE',
+      locationName: 'Building 03',
+      sortOrder: 1,
+    }),
+    'Sample Floor (Building 03)'
+  )
+  // Other floors must remain completely untouched
+  assert.equal(
+    formatDataEntryFloorDisplay({
+      floorName: 'A Floor',
+      floorCode: 'FL-A',
+      locationName: 'Building 03 (Sample)',
+      sortOrder: 1,
+    }),
+    'A Floor (Building 03 (Sample))'
+  )
+
+  // Verify Sample Floor renders correctly in both Excel worksheets (tx + BNR + IDLE)
+  const date = '2026-12-30'
+  const floorMetaMap = new Map([
+    ['fS', { floorName: 'Sample Floor', floorCode: 'FL-SAMPLE', locationName: 'Building 03 (Sample)', sortOrder: 1 }],
+  ])
+  const normalItemsMap = new Map([
+    ['n1', { id: 'n1', item_code: 'SN-013', needle_type: 'DB X 1', size_dia: '8', unit_price_usd: 0.0663 }],
+  ])
+  const idleItemsMap = new Map([
+    ['i1', { id: 'i1', item_code: 'IN-001', needle_type: 'DC X 1', size_dia: '9', unit_price_usd: 0.12 }],
+  ])
+  const { sewingRows, idleRows } = buildDataEntryRows({
+    date,
+    authorizedFloorIds: ['fS'],
+    floorMetaMap,
+    normalItemsMap,
+    idleItemsMap,
+    newTransactions: [
+      { id: 't1', floor_id: 'fS', needle_item_id: 'n1', transaction_date: date, transaction_type: 'RECEIVE', quantity: 10 },
+    ],
+    runningTransactions: [
+      { id: 't2', floor_id: 'fS', needle_item_id: 'n1', transaction_date: date, transaction_type: 'TRANSFER_OUT', quantity: 5 },
+    ],
+    idleTransactions: [
+      { id: 't3', floor_id: 'fS', needle_item_id: 'i1', transaction_date: date, transaction_type: 'RECEIVE', quantity: 4 },
+    ],
+    bnrRecords: [
+      { id: 'b1', floor_id: 'fS', needle_item_id: 'n1', record_date: date, category: 'RUNNING', quantity: 1 },
+    ],
+  })
+
+  const buffer = await generateDataEntryWorkbook({ sewingRows, idleRows })
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(buffer)
+
+  for (const ws of wb.worksheets) {
+    for (let r = 2; r <= ws.rowCount; r++) {
+      assert.equal(ws.getRow(r).getCell(4).value, 'Sample Floor (Building 03)')
+    }
   }
 })

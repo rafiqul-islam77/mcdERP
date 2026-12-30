@@ -194,6 +194,50 @@ function formatNeedleType(item: any | undefined): string {
   return parts.join(' ').trim()
 }
 
+function isSampleFloor(floorName?: string | null, floorCode?: string | null): boolean {
+  const candidates: string[] = []
+
+  if (floorCode) {
+    const normCode = floorCode
+      .replace(/(_NEW|_RUNNING|_IDLE|_N|_R)$/i, '')
+      .trim()
+      .toUpperCase()
+      .replace(/[-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+    candidates.push(normCode)
+    if (normCode.startsWith('FL ')) candidates.push(normCode.slice(3).trim())
+    candidates.push(normCode.replace(/\s+FLOOR$/i, '').trim())
+  }
+
+  if (floorName) {
+    const normName = floorName
+      .replace(/(_NEW|_RUNNING|_IDLE|_N|_R)$/i, '')
+      .replace(/\([^)]*\)\s*$/g, '')
+      .trim()
+      .toUpperCase()
+      .replace(/[-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+    candidates.push(normName)
+    if (normName.startsWith('FL ')) candidates.push(normName.slice(3).trim())
+    candidates.push(normName.replace(/\s+FLOOR$/i, '').trim())
+  }
+
+  return candidates.includes('SAMPLE')
+}
+
+export function formatDataEntryFloorDisplay(floorMeta: FloorMetaEntry | undefined): string {
+  const floorName = floorMeta?.floorName || 'Unknown Floor'
+  const rawLocation = floorMeta?.locationName
+  const isSample = isSampleFloor(floorMeta?.floorName, floorMeta?.floorCode)
+  const locationName =
+    rawLocation && isSample
+      ? rawLocation.replace(/\s*\(Sample\)\s*$/i, '').trim()
+      : rawLocation
+
+  const display = formatFloorDisplayName(floorName, locationName)
+  return isSample ? display.replace(/\s*\(Sample\)\s*\)$/i, ')').trim() : display
+}
+
 function mapTransactionToRow(params: {
   tx: DataEntryRawTransaction
   sourceCategory: DailyEntryCategory
@@ -208,10 +252,7 @@ function mapTransactionToRow(params: {
   const txDate = typeof tx.transaction_date === 'string' ? tx.transaction_date.slice(0, 10) : ''
   const week = getIsoWeekNumber(txDate)
   const campusName = resolveCampusName(floorMeta?.floorName, floorMeta?.floorCode)
-  const floorNameAndLocation = formatFloorDisplayName(
-    floorMeta?.floorName || 'Unknown Floor',
-    floorMeta?.locationName
-  )
+  const floorNameAndLocation = formatDataEntryFloorDisplay(floorMeta)
 
   let category = sourceCategory as string
   let type = ''
@@ -277,10 +318,7 @@ function mapBnrToRow(params: {
   const txDate = typeof record.record_date === 'string' ? record.record_date.slice(0, 10) : ''
   const week = getIsoWeekNumber(txDate)
   const campusName = resolveCampusName(floorMeta?.floorName, floorMeta?.floorCode)
-  const floorNameAndLocation = formatFloorDisplayName(
-    floorMeta?.floorName || 'Unknown Floor',
-    floorMeta?.locationName
-  )
+  const floorNameAndLocation = formatDataEntryFloorDisplay(floorMeta)
 
   return {
     date: txDate,
